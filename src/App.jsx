@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
 import PoolQuestionEditor from './PoolQuestionEditor';
+import PoolPdfImport from './PoolPdfImport';
 import CategoryPicker from './CategoryPicker';
 import SecurePdfViewer, { prefetchPoolPdfs } from './SecurePdfViewer';
 import { supabase } from './supabase';
@@ -382,6 +383,7 @@ export default function App() {
   // da satır satır) atanıyor -- tıpkı mevcut Kazanım Haritası ekranınızdaki
   // gibi, metne değil ID'ye bağlı.
   const [showPoolImport, setShowPoolImport] = useState(false);
+  const [showPdfImp, setShowPdfImp] = useState(false);
   const [dupMin, setDupMin] = useState(85);
   const [dupIdx, setDupIdx] = useState(0);
   // Yeni ana sayfa (Google tarzı seçim ekranı): sınav / ders / mod / konu / kazanım seçimleri tarayıcıda hatırlanır.
@@ -5555,7 +5557,10 @@ export default function App() {
               {/* --- 1) YÜKLEME BÖLÜMÜ --- */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', margin: '6px 0 8px' }}>
                 <h3 style={{ fontSize: '0.95rem', margin: 0 }}>Havuza Soru Yükle</h3>
-                <button onClick={() => { setPoolEditorRow(null); setShowPoolEditor(true); }} disabled={poolImporting} style={{ fontSize: '0.8rem', padding: '7px 14px', borderRadius: '6px', border: '1px solid #2563eb', backgroundColor: '#eff6ff', color: '#2563eb', cursor: 'pointer', fontWeight: 'bold' }}>✏️ Soru Yaz</button>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button onClick={() => { setPoolEditorRow(null); setShowPoolEditor(true); }} disabled={poolImporting} style={{ fontSize: '0.8rem', padding: '7px 14px', borderRadius: '6px', border: '1px solid #2563eb', backgroundColor: '#eff6ff', color: '#2563eb', cursor: 'pointer', fontWeight: 'bold' }}>✏️ Soru Yaz</button>
+                  <button onClick={() => setShowPdfImp(true)} disabled={poolImporting} style={{ fontSize: '0.8rem', padding: '7px 14px', borderRadius: '6px', border: '1px solid #7c3aed', backgroundColor: '#f5f3ff', color: '#7c3aed', cursor: 'pointer', fontWeight: 'bold' }}>📄 PDF'lerden aktar</button>
+                </div>
               </div>
               <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '10px' }}>
                 Sütun sırası: 1. Soru PDF (dosya adı), 2. Çözüm PDF (dosya adı, opsiyonel), 3. Doğru Cevap (A-E), 4. Soru Grubu (opsiyonel; ortak metne bağlı sorulara aynı kod: G1, G1, G1).
@@ -6292,6 +6297,21 @@ export default function App() {
         )}
         {fr && renderFrModal()}
         {rev && renderReviewModal()}
+
+        {showPdfImp && (
+          <PoolPdfImport
+            supabase={supabase}
+            lessonCategories={lessonCategories}
+            topics={topics}
+            learningOutcomes={learningOutcomes}
+            existingGroups={poolBrowserGroups.filter((g) => g.key !== '__none__').map((g) => g.key)}
+            onCreateLesson={createLessonForPicker}
+            onCreateTopic={createTopicForPicker}
+            onCreateOutcome={createOutcomeForPicker}
+            onClose={() => setShowPdfImp(false)}
+            onSaved={() => { fetchPoolBrowserRows(); fetchPoolBrowserGroups(); if (showPoolImport) fetchPoolBatches(); }}
+          />
+        )}
 
         {showPoolEditor && (
           <PoolQuestionEditor
