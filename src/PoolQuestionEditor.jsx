@@ -2,7 +2,7 @@ import { useRef, useState, useEffect } from 'react';
 import CategoryPicker from './CategoryPicker';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Extension } from '@tiptap/core';
+import { Extension, Node } from '@tiptap/core';
 import { TextStyle, FontSize, FontFamily } from '@tiptap/extension-text-style';
 import { Table, TableRow, TableHeader, TableCell, TableView } from '@tiptap/extension-table';
 import { selectedRect } from '@tiptap/pm/tables';
@@ -367,6 +367,56 @@ const SelKeep = Extension.create({
   },
 });
 
+// ---- KESİR (satır içi): pay / payda, aradaki çizgiyle. num/den: [{t, s}] (s: 0 normal, 1 üst simge, -1 alt simge) ----
+const fracRunsToDom = (runs) => (runs && runs.length ? runs : [{ t: ' ', s: 0 }]).map((r) => (r.s === 1 ? ['sup', r.t] : r.s === -1 ? ['sub', r.t] : r.t));
+const fracMarkup = (runs) => (runs || []).map((r) => (r.s === 1 ? '^' + r.t + '^' : r.s === -1 ? '_' + r.t + '_' : r.t)).join('');
+const fracParse = (str) => {
+  const out = []; let sm = 0; let buf = '';
+  const flush = () => { if (buf) { out.push({ t: buf, s: sm }); buf = ''; } };
+  for (const ch of String(str || '')) {
+    if (ch === '^') { flush(); sm = sm === 1 ? 0 : 1; } else if (ch === '_') { flush(); sm = sm === -1 ? 0 : -1; } else buf += ch;
+  }
+  flush();
+  return out;
+};
+const askFraction = (cur) => {
+  const hint = '\n(Üs için ^2^ , indis için _2_ yazın. Örn: x^2^ + 1)';
+  const n = window.prompt('Pay (üst satır):' + hint, cur ? fracMarkup(cur.num) : '');
+  if (n === null) return null;
+  const d = window.prompt('Payda (alt satır):' + hint, cur ? fracMarkup(cur.den) : '');
+  if (d === null) return null;
+  return { num: fracParse(n), den: fracParse(d) };
+};
+const parseRuns = (el, key) => { try { return JSON.parse(el.getAttribute(key) || '[]'); } catch (e) { return []; } };
+const Fraction = Node.create({
+  name: 'fraction', group: 'inline', inline: true, atom: true, selectable: true, draggable: false,
+  addAttributes() {
+    return {
+      num: { default: [], parseHTML: (el) => parseRuns(el, 'data-num'), renderHTML: () => ({}) },
+      den: { default: [], parseHTML: (el) => parseRuns(el, 'data-den'), renderHTML: () => ({}) },
+    };
+  },
+  parseHTML() { return [{ tag: 'span.pq-frac' }]; },
+  renderHTML({ node }) {
+    return ['span', { class: 'pq-frac', contenteditable: 'false', 'data-num': JSON.stringify(node.attrs.num || []), 'data-den': JSON.stringify(node.attrs.den || []) },
+      ['span', { class: 'pq-fn' }, ...fracRunsToDom(node.attrs.num)],
+      ['span', { class: 'pq-fd' }, ...fracRunsToDom(node.attrs.den)]];
+  },
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: new PluginKey('pqFractionEdit'),
+      props: {
+        handleDoubleClickOn(view, pos, node, nodePos) {
+          if (!node || node.type.name !== 'fraction') return false;
+          const r = askFraction(node.attrs);
+          if (r) view.dispatch(view.state.tr.setNodeMarkup(nodePos, undefined, r));
+          return true;
+        },
+      },
+    })];
+  },
+});
+
 const baseExtensions = () => [
   StarterKit.configure({ heading: false, blockquote: false, codeBlock: false, code: false, horizontalRule: false, link: false, trailingNode: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false, strike: false }),
   TextStyle, FontSize, FontFamily, LetterSpacing, ParaFormat, TabKey, PlainPaste, SelKeep, UnderlineStyle,
@@ -374,6 +424,7 @@ const baseExtensions = () => [
   Subscript, Superscript,
   TextAlign.configure({ types: ['paragraph'] }),
   ResizableImage,
+  Fraction,
 ];
 
 // ---- Resim klasörü bağlama (File System Access API: yalnız Chrome/Edge) ----
@@ -484,7 +535,7 @@ const kids = (el, tag) => Array.from(el.children).filter((c) => c.tagName === ta
 // Bir paragrafın (ya da tablonun) düz metni
 function paraText(p) {
   if (p.table) return p.table.cells.map((c) => c.paras.map(paraText).join(' ')).join(' ');
-  return (p.segs || []).map((g) => (g.img ? '\uFFFC' : (g.text || ''))).join(''); // resim 1 karakter sayılır (yoksa resim-only paragraf boş sanılır)
+  return (p.segs || []).map((g) => ((g.img || g.frac) ? '\uFFFC' : (g.text || ''))).join(''); // resim 1 karakter sayılır (yoksa resim-only paragraf boş sanılır)
 }
 function countTables(paras) { return (paras || []).reduce((n, p) => n + (p.table ? 1 + p.table.cells.reduce((m, c) => m + countTables(c.paras), 0) : 0), 0); }
 function parseIcml(xmlText) {
@@ -543,7 +594,11 @@ function parseIcml(xmlText) {
     });
   };
   const stories = [];
+  // Satır içi (çapalı) metin kutularının hikâyeleri: ayrı metin olarak değil, bulundukları yerde (kesir vb.) işlenir
+  const anchoredStories = new Set(Array.from(doc.getElementsByTagName('TextFrame')).filter((tf) => tf.parentNode && tf.parentNode.tagName === 'CharacterStyleRange').map((tf) => tf.getAttribute('ParentStory')));
+  const storyById = (id) => Array.from(doc.getElementsByTagName('Story')).find((x) => x.getAttribute('Self') === id) || null;
   doc.querySelectorAll('Story').forEach((story) => {
+    if (anchoredStories.has(story.getAttribute('Self'))) return;
     const psrs = []; collectPsr(story, psrs);
     const paras = [];
     const parsePsr = (psr, paras) => {
@@ -559,6 +614,7 @@ function parseIcml(xmlText) {
         spaceAfter: round1((num(pa('SpaceAfter')) || 0) * PT_MM),
         leading: null,
         tabs: null,
+        ruleBelow: pa('RuleBelow') === 'true',
       };
       { // sekme durakları (yalnızca sola hizalı olanlar), pt -> mm
         const tl = kids(psr, 'Properties')[0] ? kids(kids(psr, 'Properties')[0], 'TabList')[0] : null;
@@ -593,6 +649,18 @@ function parseIcml(xmlText) {
             parts.forEach((t, i) => { if (i > 0) { cur.segs.push({ br: true }); } if (t) cur.segs.push({ text: t, marks }); });
             open = true;
           } else if (ch.tagName === 'Br') { push(); }
+          else if (ch.tagName === 'TextFrame') {
+            // Satır içi metin kutusu: iki paragraf ve üstte alt çizgi (RuleBelow) varsa KESİR; değilse metni yerinde ekle
+            const st = storyById(ch.getAttribute('ParentStory'));
+            if (st) {
+              const ipsr = []; collectPsr(st, ipsr);
+              const inner = []; ipsr.forEach((pr) => parsePsr(pr, inner));
+              const real = inner.filter((q) => q.segs && q.segs.some((g) => !g.br && g.text));
+              const onlyText = (q) => q.segs.filter((g) => !g.br && g.text);
+              if (real.length === 2 && real[0].ruleBelow) { cur.segs.push({ frac: { num: onlyText(real[0]), den: onlyText(real[1]) } }); open = true; }
+              else { real.forEach((q, qi) => { if (qi > 0) cur.segs.push({ text: ' ', marks: onlyText(q)[0].marks }); onlyText(q).forEach((g) => cur.segs.push(g)); }); if (real.length) open = true; }
+            }
+          }
           else if (ch.tagName === 'Rectangle') { const im = imgFromRect(ch); if (im) { cur.segs.push({ img: im }); open = true; } }
           else if (ch.tagName === 'Table') { if (cur.segs.length) push(); paras.push({ table: parseTable(ch) }); open = false; }
         });
@@ -660,7 +728,7 @@ function extractAnswer(paras) {
     const lp = cp[pi];
     if (!lp || !lp.segs) return { answer: null, paras, found: false };
     let k2 = lp.segs.length;
-    while (k2 > 0) { const g = lp.segs[k2 - 1]; if (g.br || g.img || !/^[|A-E\s]*$/.test(g.text || '')) break; k2--; }
+    while (k2 > 0) { const g = lp.segs[k2 - 1]; if (g.br || g.img || g.frac || !/^[|A-E\s]*$/.test(g.text || '')) break; k2--; }
     const tail2 = lp.segs.slice(k2);
     const tailText2 = tail2.map((g) => g.text || '').join('');
     if (!(tailText2.length <= 30 && tailText2.replace(/[^A-E]/g, '') === 'ABCDE')) return { answer: null, paras, found: false };
@@ -673,7 +741,7 @@ function extractAnswer(paras) {
   // Cevap satırı bazen ayrı bir paragraf, bazen çözüm metninin hemen sonunda: sondan geriye
   // yalnızca "|", A-E harfleri ve boşluk içeren parçaları topla.
   let k = last.segs.length;
-  while (k > 0) { const g = last.segs[k - 1]; if (g.br || g.img || !/^[|A-E\s]*$/.test(g.text || '')) break; k--; }
+  while (k > 0) { const g = last.segs[k - 1]; if (g.br || g.img || g.frac || !/^[|A-E\s]*$/.test(g.text || '')) break; k--; }
   const tail = last.segs.slice(k);
   const tailText = tail.map((g) => g.text || '').join('');
   if (!(tailText.length <= 30 && tailText.replace(/[^A-E]/g, '') === 'ABCDE')) return { answer: null, paras, found: false };
@@ -699,7 +767,7 @@ const flowStripNum = (p) => {
     if (need <= 0) break;
     if (g.text) { const k = Math.min(need, g.text.length); g.text = g.text.slice(k); need -= k; }
   }
-  return { ...p, segs: segs.filter((g) => g.br || g.img || (g.text && g.text.length)) };
+  return { ...p, segs: segs.filter((g) => g.br || g.img || g.frac || (g.text && g.text.length)) };
 };
 const flowStrip = (paras) => {
   const ps = paras.slice();
@@ -717,14 +785,14 @@ const flowStrip = (paras) => {
     ps[0] = flowStripNum(p0);
   }
   // 2) baştaki boş paragrafları at; ilk dolu paragrafın başındaki boşluk/sekmeyi sil
-  while (ps.length && !ps[0].table && paraText(ps[0]).trim().length === 0 && !(ps[0].segs || []).some((g) => g.img)) ps.shift();
+  while (ps.length && !ps[0].table && paraText(ps[0]).trim().length === 0 && !(ps[0].segs || []).some((g) => g.img || g.frac)) ps.shift();
   if (ps[0] && ps[0].segs) {
     const segs = ps[0].segs.map((g) => ({ ...g }));
-    const f = segs.find((g) => !g.br && !g.img && g.text && g.text.length);
+    const f = segs.find((g) => !g.br && !g.img && !g.frac && g.text && g.text.length);
     if (f) f.text = f.text.replace(/^[ \t ]+/, '');
     ps[0] = { ...ps[0], segs };
   }
-  while (ps.length && !ps[ps.length - 1].table && paraText(ps[ps.length - 1]).trim().length === 0 && !(ps[ps.length - 1].segs || []).some((g) => g.img)) ps.pop();
+  while (ps.length && !ps[ps.length - 1].table && paraText(ps[ps.length - 1]).trim().length === 0 && !(ps[ps.length - 1].segs || []).some((g) => g.img || g.frac)) ps.pop();
   return ps;
 };
 function splitFlow(paras) {
@@ -770,6 +838,11 @@ function icmlParaToJson(p, imgMap) {
   const content = [];
   p.segs.forEach((g) => {
     if (g.br) { content.push({ type: 'hardBreak' }); return; }
+    if (g.frac) {
+      const toRuns = (segs) => { const out = []; segs.forEach((x) => { const sm = x.marks && x.marks.sup ? 1 : (x.marks && x.marks.sub ? -1 : 0); const last = out[out.length - 1]; if (last && last.s === sm) last.t += x.text; else out.push({ t: x.text, s: sm }); }); if (out.length) { out[0].t = out[0].t.replace(/^\s+/, ''); out[out.length - 1].t = out[out.length - 1].t.replace(/\s+$/, ''); } return out.filter((r) => r.t); };
+      content.push({ type: 'fraction', attrs: { num: toRuns(g.frac.num), den: toRuns(g.frac.den) } });
+      return;
+    }
     if (g.img) { const src = imgMap && imgMap.get(g.img.key); if (src) content.push({ type: 'image', attrs: { src, srcName: g.img.name, srcMod: (imgMap.mods && imgMap.mods.get(g.img.key)) || null, widthMm: g.img.wMm } }); return; }
     const m = g.marks; const marks = [];
     if (m.bold) marks.push({ type: 'bold' });
@@ -1223,14 +1296,15 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
       const tcb = document.getElementById('bulkTrim'); bulkTrim.current = tcb ? tcb.checked : true; try { localStorage.setItem('pqTrimImg', bulkTrim.current ? '1' : '0'); } catch (e) { /* önemsiz */ }
       // Birden çok ICML seçilebilir (her dosya = bir test). Dosyalar ada göre (sayısal sırayla) birleştirilir.
       const asList = (x) => (Array.isArray(x) ? x : (x ? [x] : [])).slice().sort((u, v) => String(u.name).localeCompare(String(v.name), 'tr', { numeric: true }));
-      const loadSide = async (files) => {
+      const loadSide = async (files, forcePage) => {
         const list = asList(files);
         const out = { pages: [], meta: [], flow: false, unlinked: 0, extra: 0, perFile: [] };
         for (let fi = 0; fi < list.length; fi++) {
           const res = parseIcml(await list[fi].text());
           const pages = mainPages(res);
           const fl = splitFlow(pages.flat());
-          const isFlow = fl.length >= 3 && fl.length !== pages.length;
+          // Akış modu: numaralı soru sayısı sayfa sayısından fazlaysa (sayfa başına bir soru değilse). Soru tarafı sayfa modundaysa çözüm tarafı da sayfa modunda okunur.
+          const isFlow = !forcePage && fl.length >= 3 && fl.length > pages.length;
           out.unlinked += res.unlinkedImages || 0;
           if (isFlow) {
             out.flow = true;
@@ -1246,7 +1320,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
         return out;
       };
       const qSide = await loadSide(qFile);
-      const sSide = await loadSide(sFile);
+      const sSide = await loadSide(sFile, !qSide.flow);
       const sFileGiven = asList(sFile).length > 0;
       let qPages = qSide.pages;
       let sPages = sSide.pages;
@@ -1894,7 +1968,11 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
   return (
     <div style={{ position: 'fixed', inset: 0, backgroundColor: '#fff', zIndex: 1100, overflowY: 'auto' }}>
       <style ref={cssRef}>{`
-        .pq-page .ProseMirror { white-space: pre-wrap; word-wrap: break-word; outline: none; min-height: ${contentPxH - PAD_Y * 2}px; hyphens: ${hyph ? 'auto' : 'none'}; -webkit-hyphens: ${hyph ? 'auto' : 'none'}; tab-size: ${7 * MM_PX}px; }
+        .pq-frac { display:inline-block; vertical-align:middle; text-align:center; margin:0 0.12em; line-height:1.25; font-size:0.95em; white-space:nowrap; }
+          .pq-frac .pq-fn { display:block; border-bottom:1px solid currentColor; padding:0 0.25em 0.1em; }
+          .pq-frac .pq-fd { display:block; padding:0.1em 0.25em 0; }
+          .pq-frac sup, .pq-frac sub { font-size:0.7em; line-height:0; }
+          .pq-page .ProseMirror { white-space: pre-wrap; word-wrap: break-word; outline: none; min-height: ${contentPxH - PAD_Y * 2}px; hyphens: ${hyph ? 'auto' : 'none'}; -webkit-hyphens: ${hyph ? 'auto' : 'none'}; tab-size: ${7 * MM_PX}px; }
         .pq-page .ProseMirror p { margin: 0 0 ${MM_PX}px; }
         .pq-page .ProseMirror .pq-sel-keep { background: #b4d5fe; }
         .pq-page .ProseMirror table { border-collapse: collapse; table-layout: fixed; width: 100%; margin: 4px 0; }
@@ -2135,6 +2213,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
             {/* Satır 3: ekle */}
             <div style={rowStyle}>
               <span style={rowTag} title="Ekle">+</span>
+              <button title="İmlecin olduğu yere kesir ekle (eklenmiş kesire çift tıklayınca düzenlenir)" onMouseDown={keep} onClick={() => { const r = askFraction(null); if (r && (r.num.length || r.den.length)) ed.chain().focus().insertContent({ type: 'fraction', attrs: r }).run(); }} style={tbBtn(false)}>➗ Kesir</button>
               <button title="İmlecin olduğu yere resim ekle" onMouseDown={keep} onClick={() => fileRef.current && fileRef.current.click()} style={tbBtn(false)}>🖼 Resim ekle</button>
               <input ref={fileRef} type="file" accept="image/*,.pdf,.svg" style={{ display: 'none' }} onChange={handleImageFile} />
               {imgSelected && (
