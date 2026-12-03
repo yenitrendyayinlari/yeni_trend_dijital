@@ -1668,6 +1668,9 @@ export default function App() {
     }
   };
 
+  // Denemeyi öğrenci kendisi ürettiği için puan/yorum kutusu kapalı (hazır sınavlar tekrar eklenirse true yapılır). Sorun bildirme ayrı çalışır.
+  const SHOW_RATING = false;
+
   const formatExamData = (item) => ({
     id: item.id,
     name: item.name,
@@ -8185,10 +8188,9 @@ export default function App() {
         const kazanimListe = learningOutcomes.filter((o) => konuIds.includes(o.topic_id) && !offSet.outcome.has(o.id));
         const kazanimlar = ordNames(kazanimListe, 'outcome');
         const kazanim = kazanimlar.includes(hs.outcome) ? hs.outcome : '';
-        const mod = ders ? hs.mode : '';
-        const denemeler = sinav && mod === 'deneme'
-          ? exams.filter((e) => e.isPublished && !e.parentId && (e.categoryExamType || '').trim() === String(sinav.name).trim())
-          : [];
+        const mod = sinav ? hs.mode : ''; // önce test türü (Deneme | Konu testi), sonra ders
+        const dSel = hs.dersD && dersler.includes(hs.dersD) ? hs.dersD : '__all__'; // deneme türü: '__all__' = genel deneme
+        const denemeDersler = dersler.filter((n) => sinav && eclRows.some((r) => String(r.exam_category_id) === String(sinav.id) && Number(r.question_count) > 0 && lessonCategories.some((l) => l.id === r.lesson_category_id && l.name === n)));
         return (
           <div className="yt-shell" style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
             <TopBanner />
@@ -8239,16 +8241,29 @@ export default function App() {
               </p>
               <div className="sl-home-card">
                 <div className="sl-pill" style={{ marginTop: '22px' }}>
-                  <select value={sinav ? String(sinav.id) : ''} onChange={(e) => setHsP({ exam: e.target.value, lesson: '', mode: '', topic: '', outcome: '' })} aria-label="Sınav">
+                  <select value={sinav ? String(sinav.id) : ''} onChange={(e) => setHsP({ exam: e.target.value, lesson: '', mode: '', topic: '', outcome: '', dersD: '' })} aria-label="Sınav">
                     <option value="">Sınav seçin</option>
                     {sinavlar.map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
                   </select>
                   <div className="sl-pill-div" />
-                  <select value={ders} disabled={!sinav} onChange={(e) => setHsP({ lesson: e.target.value, mode: '', topic: '', outcome: '' })} aria-label="Ders">
-                    <option value="">Ders seçin</option>
-                    {dersler.map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
+                  {mod === 'deneme' ? (
+                    <select value={dSel} onChange={(e) => setHsP({ dersD: e.target.value })} aria-label="Deneme türü">
+                      <option value="__all__">Genel deneme (tüm dersler)</option>
+                      {denemeDersler.map((n) => <option key={n} value={n}>{n} denemesi</option>)}
+                    </select>
+                  ) : (
+                    <select value={ders} disabled={!sinav || mod !== 'konu'} onChange={(e) => setHsP({ lesson: e.target.value, topic: '', outcome: '' })} aria-label="Ders">
+                      <option value="">{sinav && mod !== 'konu' ? 'Önce test türünü seçin' : 'Ders seçin'}</option>
+                      {dersler.map((n) => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  )}
                 </div>
+                {sinav && (
+                  <div className="sl-mode">
+                    <button className={mod === 'deneme' ? 'on' : ''} onClick={() => setHsP({ mode: 'deneme', lesson: '', topic: '', outcome: '' })}>Deneme</button>
+                    <button className={mod === 'konu' ? 'on' : ''} onClick={() => setHsP({ mode: 'konu' })}>Konu testi</button>
+                  </div>
+                )}
                 <div className="sl-home-row" style={{ marginTop: '14px' }}>
                   {ders && mod === 'konu' && (
                     <select className="sl-sel" value={konu} onChange={(e) => setHsP({ topic: e.target.value, outcome: '' })}>
@@ -8263,18 +8278,7 @@ export default function App() {
                     </select>
                   )}
                 </div>
-                {sinav && ders && mod === 'konu' && (
-                  <div style={{ textAlign: 'center', marginTop: '14px' }}>
-                    <button onClick={() => setHsP({ mode: '', topic: '', outcome: '' })} style={{ border: 'none', background: 'none', color: 'var(--yt-graphite)', cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.9rem', textDecoration: 'underline' }}>‹ Geri</button>
-                  </div>
-                )}
-                {sinav && ders && mod !== 'konu' && (
-                  <div className="sl-mode">
-                    <button className={mod === 'konu' ? 'on' : ''} onClick={() => setHsP({ mode: 'konu' })}>Konu testi</button>
-                    <button className={mod === 'deneme' ? 'on' : ''} onClick={() => setHsP({ mode: 'deneme' })}>Deneme</button>
-                  </div>
-                )}
-                {mod === 'konu' && (
+                {mod === 'konu' && ders && (
                   <div className="sl-go">
                     <button onClick={() => {
                       // Sınavdan çıkarılmış konu/kazanım varsa "tümü" seçiminde de yalnız izinli olanlardan soru gelsin
@@ -8286,8 +8290,9 @@ export default function App() {
                     }}>Başla</button>
                   </div>
                 )}
-                {mod === 'deneme' && (() => {
-                  const dRows = eclRows.filter((r) => sinav && String(r.exam_category_id) === String(sinav.id) && dersIds.includes(r.lesson_category_id));
+                {mod === 'deneme' && sinav && (() => {
+                  const dIds = dSel === '__all__' ? [] : lessonCategories.filter((l) => l.name === dSel).map((l) => l.id);
+                  const dRows = eclRows.filter((r) => sinav && String(r.exam_category_id) === String(sinav.id) && (dSel === '__all__' || dIds.includes(r.lesson_category_id)));
                   const dSoru = dRows.reduce((t, r) => t + (Number(r.question_count) || 0), 0);
                   const topSoru = eclRows.filter((r) => sinav && String(r.exam_category_id) === String(sinav.id)).reduce((t, r) => t + (Number(r.question_count) || 0), 0);
                   const dSure = sinav && sinav.duration_min && topSoru > 0 ? Math.max(1, Math.round(sinav.duration_min * dSoru / topSoru)) : (dSoru ? Math.round(dSoru * 1.2) : 0);
@@ -8295,13 +8300,13 @@ export default function App() {
                     <div className="sl-go" style={{ flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
                       {dSoru > 0 ? (
                         <>
-                          <p style={{ margin: 0, color: 'var(--yt-graphite)', fontSize: '0.95rem' }}>{ders} denemesi · {dSoru} soru · {dSure} dk</p>
+                          <p style={{ margin: 0, color: 'var(--yt-graphite)', fontSize: '0.95rem' }}>{dSel === '__all__' ? `${sinav.name} genel denemesi` : `${dSel} denemesi`} · {dSoru} soru · {dSure} dk</p>
                           <button disabled={denemeBusy} style={{ opacity: denemeBusy ? 0.7 : 1 }} onClick={async () => {
                             if (!user) { alert('Deneme çözmek için lütfen giriş yapın veya üye olun.'); setAuthMode('login'); setShowAuthModal(true); return; }
                             setDenemeBusy(true);
                             try {
                               const { data: sd } = await supabase.auth.getSession();
-                              const r = await fetch('/api/make-deneme', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sd?.session?.access_token}` }, body: JSON.stringify({ examCategoryId: sinav.id, lessonIds: dersIds }) });
+                              const r = await fetch('/api/make-deneme', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sd?.session?.access_token}` }, body: JSON.stringify({ examCategoryId: sinav.id, ...(dSel === '__all__' ? { genel: true } : { lessonIds: dIds }) }) });
                               const j = await r.json();
                               if (!r.ok) { alert((j.error || 'Deneme hazırlanamadı.') + (j.detail ? '\n\n' + j.detail : '')); }
                               else { const ex = formatExamData(j.exam); setExams((prev) => [ex, ...prev.filter((x) => x.id !== ex.id)]); startExam(ex); }
@@ -8311,23 +8316,11 @@ export default function App() {
                           {denemeBusy && <div className="kt-spin-home" aria-label="Hazırlanıyor" />}
                         </>
                       ) : (
-                        <p style={{ textAlign: 'center', color: 'var(--yt-graphite)', margin: 0 }}>Bu ders için sınav tanımında soru sayısı girilmemiş.</p>
+                        <p style={{ textAlign: 'center', color: 'var(--yt-graphite)', margin: 0 }}>Bu seçim için sınav tanımında soru sayısı girilmemiş.</p>
                       )}
                     </div>
                   );
                 })()}
-                {mod === 'deneme' && denemeler.length > 0 && (
-                  <p style={{ textAlign: 'center', color: 'var(--yt-graphite)', margin: '22px 0 8px', fontSize: '0.9rem' }}>Hazır denemeler</p>
-                )}
-                {mod === 'deneme' && (
-                  denemeler.length > 0 ? (
-                    <div className="sl-dlist">
-                      {denemeler.map((e) => (
-                        <button key={e.id} className="sl-d" onClick={() => setInspectingExamId(e.id)}>{e.name}</button>
-                      ))}
-                    </div>
-                  ) : null
-                )}
               </div>
             </div>
             <Footer />
@@ -8815,7 +8808,7 @@ export default function App() {
 
             <h2 style={{ fontFamily: 'var(--yt-font-display)', fontWeight: '600', fontSize: '1.2rem', color: 'var(--yt-ink)', textAlign: 'center', margin: '0 0 20px' }}>{activeStudentExam.name || 'İsimsiz İçerik'}</h2>
 
-            {user && (
+            {SHOW_RATING && user && (
               <div style={{ marginBottom: '20px', padding: '16px', backgroundColor: 'var(--yt-paper)', borderRadius: '10px', border: '1px solid var(--yt-line)', textAlign: 'center' }}>
                 <div style={{ fontSize: '0.9rem', fontWeight: '600', color: 'var(--yt-ink)', marginBottom: '8px' }}>Bu içeriği nasıl buldunuz? Puanlayın:</div>
                 <div style={{ display: 'flex', justifyContent: 'center', gap: '6px' }}>
