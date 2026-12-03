@@ -212,7 +212,6 @@ export default function App() {
   const [showAuthModal, setShowAuthModal] = useState(false); 
   const [user, setUser] = useState(null);
   const [denemeBusy, setDenemeBusy] = useState(false); // anlık deneme hazırlanıyor
-  const [solveCount, setSolveCount] = useState(10); // konu testi soru sayısı (10/20/30)
   const [solve, setSolve] = useState(null); // öğrenci konu testi {title, lessonIds, topicIds, outcomeIds}
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -387,8 +386,17 @@ export default function App() {
   const [dupMin, setDupMin] = useState(85);
   const [dupIdx, setDupIdx] = useState(0);
   // Yeni ana sayfa (Google tarzı seçim ekranı): sınav / ders / mod / konu / kazanım seçimleri tarayıcıda hatırlanır.
-  const [hs, setHs] = useState(() => { try { return JSON.parse(localStorage.getItem('slHome') || '{}') || {}; } catch (e) { return {}; } });
-  const setHsP = (patch) => setHs((prev) => { const n = { ...prev, ...patch }; try { localStorage.setItem('slHome', JSON.stringify(n)); } catch (e) { /* önemsiz */ } return n; });
+  // Ders/konu/kazanım/mod hiçbir zaman hatırlanmaz (her açılışta boş). Yalnız GİRİŞ YAPMIŞ üyenin son seçtiği SINAV hatırlanır.
+  const [hs, setHs] = useState({});
+  const setHsP = (patch) => setHs((prev) => ({ ...prev, ...patch }));
+  useEffect(() => {
+    if (!user) { setHs((p) => (p.exam ? {} : p)); return; } // çıkış yapınca seçimler temizlenir
+    try { const e = localStorage.getItem('slExam'); if (e) setHs((p) => (p.exam ? p : { ...p, exam: e })); } catch (e) { /* önemsiz */ }
+  }, [user]);
+  useEffect(() => {
+    if (!user || !hs.exam) return;
+    try { localStorage.setItem('slExam', String(hs.exam)); } catch (e) { /* önemsiz */ }
+  }, [user, hs.exam]);
   const [distRows, setDistRows] = useState([]); // exam_distribution: konu/kazanım sırası (ve soru dağılımı)
   const [eclRows, setEclRows] = useState([]); // exam_category_lessons: sınav <-> ders bağlantısı
   const [bpExam, setBpExam] = useState(null); // Sınav içeriği / soru dağılımı penceresi (açık sınav kaydı)
@@ -8137,7 +8145,7 @@ export default function App() {
       // ---- Yeni ana sayfa: Google tarzı seçim ekranı. Eski ana sayfa için adres sonuna ?eski=1 ekleyin. ----
       if (!new URLSearchParams(window.location.search).get('eski')) {
         const sinavlar = [...examCategories].sort((x, y) => String(x.name).localeCompare(String(y.name), 'tr'));
-        const sinav = sinavlar.find((c) => String(c.id) === String(hs.exam)) || sinavlar.find((c) => /kpss/i.test(c.name)) || null; // varsayılan: KPSS
+        const sinav = sinavlar.find((c) => String(c.id) === String(hs.exam)) || null; // varsayılan sınav yok: ilk gelen boş görür
         const uniq = (arr) => arr.filter((n, i, r) => n && r.indexOf(n) === i).sort((x, y) => String(x).localeCompare(String(y), 'tr'));
         const lessonIdSet = new Set();
         if (sinav) {
@@ -8268,9 +8276,6 @@ export default function App() {
                 )}
                 {mod === 'konu' && (
                   <div className="sl-go">
-                    <select className="sl-sel" style={{ flex: 'none', width: 'auto', minWidth: 0, marginRight: '10px' }} value={solveCount} onChange={(e) => setSolveCount(Number(e.target.value))} aria-label="Soru sayısı">
-                      {[10, 20, 30].map((n) => <option key={n} value={n}>{n} soru</option>)}
-                    </select>
                     <button onClick={() => {
                       // Sınavdan çıkarılmış konu/kazanım varsa "tümü" seçiminde de yalnız izinli olanlardan soru gelsin
                       const anyTopicOff = hasBorrowed || topics.some((t) => dersIds.includes(t.lesson_category_id) && offSet.topic.has(t.id));
@@ -8332,7 +8337,6 @@ export default function App() {
                 lessonIds={solve.lessonIds}
                 topicIds={solve.topicIds}
                 outcomeIds={solve.outcomeIds}
-                round={solveCount}
                 user={user}
                 onNeedLogin={(mode) => { setAuthMode(mode); setShowAuthModal(true); }}
                 onClose={() => setSolve(null)}
