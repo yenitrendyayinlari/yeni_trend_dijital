@@ -102,6 +102,50 @@ export default async function handler(req, res) {
       return res.status(200).json({ correct, isCorrect, solutionUrl: await signed(row.solution_pdf_file) });
     }
 
+    if (action === 'report') {
+      if (!userId) return res.status(401).json({ error: 'Giriş gerekli.' });
+      // Öğrencinin tüm cevapları (en eski -> en yeni); soru başına SON cevap sayılır
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabaseAdmin.from('student_answers').select('pool_question_id, is_correct, created_at')
+          .eq('user_id', userId).order('created_at', { ascending: true }).range(from, from + 999);
+        if (error) throw error;
+        rows.push(...data);
+        if (data.length < 1000) break;
+      }
+      const last = new Map();
+      rows.forEach((r) => last.set(r.pool_question_id, r.is_correct));
+      const qids = [...last.keys()];
+      const meta = new Map();
+      for (let i = 0; i < qids.length; i += 500) {
+        const { data, error } = await supabaseAdmin.from('question_pool').select('id, lesson_category_id, topic_id, outcome_id').in('id', qids.slice(i, i + 500));
+        if (error) throw error;
+        data.forEach((m) => meta.set(m.id, m));
+      }
+      const [lc, tp, oc] = await Promise.all([
+        supabaseAdmin.from('lesson_categories').select('id, name'),
+        supabaseAdmin.from('topics').select('id, name, lesson_category_id'),
+        supabaseAdmin.from('learning_outcomes').select('id, name, lesson_category_id, topic_id'),
+      ]);
+      const nm = (r) => new Map((r.data || []).map((x) => [x.id, x]));
+      const L = nm(lc), T = nm(tp), O = nm(oc);
+      const agg = (keyOf) => {
+        const m = new Map();
+        qids.forEach((id) => { const k = keyOf(meta.get(id) || {}); if (!k) return; const a = m.get(k) || { id: k, solved: 0, right: 0 }; a.solved++; if (last.get(id)) a.right++; m.set(k, a); });
+        return [...m.values()];
+      };
+      const lessons = agg((m) => m.lesson_category_id).map((a) => ({ ...a, name: L.get(a.id)?.name || 'Ders' })).sort((a, b) => b.solved - a.solved);
+      const outcomes = agg((m) => m.outcome_id).map((a) => { const o = O.get(a.id) || {}; return { ...a, name: o.name || 'Kazanım', lessonId: o.lesson_category_id || null, lessonName: L.get(o.lesson_category_id)?.name || '', topicId: o.topic_id || null, topicName: T.get(o.topic_id)?.name || '' }; });
+      // Gün gün çözülen soru (son 14 gün)
+      const days = {};
+      rows.forEach((r) => { const d = String(r.created_at).slice(0, 10); days[d] = (days[d] || 0) + 1; });
+      return res.status(200).json({
+        totalAnswers: rows.length, uniqueSolved: qids.length,
+        right: qids.filter((id) => last.get(id) === true).length, wrong: qids.filter((id) => last.get(id) === false).length,
+        lessons, outcomes, days,
+      });
+    }
+
     return res.status(400).json({ error: 'Geçersiz istek' });
   } catch (e) {
     console.error('pool-test', e);
