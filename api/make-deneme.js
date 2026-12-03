@@ -4,8 +4,9 @@ import { PDFDocument } from 'pdf-lib';
 // Öğrenci için ANLIK DENEME üretir: sınav tanımındaki (Tanımla > Sınavlar > İçerik ve dağılım) ders / konu / kazanım
 // sayılarına göre soru havuzundan rastgele soru seçer, soru ve çözüm PDF'lerini birleştirir ve o öğrenciye ait
 // gerçek bir "exams" kaydı açar (owner_email dolu). Sonrası mevcut sınav ekranıdır (süre, soru paleti, cevap kartı, rapor).
-// Yalnız ders denemesi: { examCategoryId, lessonIds }  (lessonIds = aynı adlı derslerin tüm id'leri)
-export const config = { maxDuration: 60 };
+// Ders denemesi: { examCategoryId, lessonIds }  (lessonIds = aynı adlı derslerin tüm id'leri)
+// Genel deneme: { examCategoryId, genel: true }  (sınav tanımındaki tüm dersler, tanımdaki sırayla)
+export const config = { maxDuration: 120 };
 
 const supabaseAdmin = createClient(
   'https://gzkqylheloxcgpcrftci.supabase.co',
@@ -70,7 +71,8 @@ export default async function handler(req, res) {
 
   const examCategoryId = num(req.body?.examCategoryId);
   const lessonIds = nums(req.body?.lessonIds);
-  if (!examCategoryId || !lessonIds.length) return res.status(400).json({ error: 'Geçersiz istek' });
+  const genel = req.body?.genel === true;
+  if (!examCategoryId || (!genel && !lessonIds.length)) return res.status(400).json({ error: 'Geçersiz istek' });
 
   try {
     // --- Kötüye kullanım sınırı ---
@@ -81,31 +83,45 @@ export default async function handler(req, res) {
     // --- Sınav ve ders tanımı ---
     const { data: cat, error: ce } = await supabaseAdmin.from('exam_categories').select('id, name, duration_min').eq('id', examCategoryId).maybeSingle();
     if (ce || !cat) return res.status(404).json({ error: 'Sınav bulunamadı.' });
-    const ecl = await supabaseAdmin.from('exam_category_lessons').select('lesson_category_id, question_count').eq('exam_category_id', examCategoryId);
+    const ecl = await supabaseAdmin.from('exam_category_lessons').select('lesson_category_id, question_count, sort_order').eq('exam_category_id', examCategoryId);
     if (ecl.error) throw ecl.error;
     const allRows = ecl.data || [];
-    const myRows = allRows.filter((r) => lessonIds.includes(r.lesson_category_id));
-    const L = myRows.reduce((s, r) => s + num(r.question_count), 0);
-    if (!myRows.length || L <= 0) return res.status(400).json({ error: 'Bu ders için sınav tanımında soru sayısı girilmemiş.' });
     const totalAll = allRows.reduce((s, r) => s + num(r.question_count), 0);
-    const myLessonIds = myRows.map((r) => r.lesson_category_id);
-    const { data: lessonRow } = await supabaseAdmin.from('lesson_categories').select('id, name').eq('id', myLessonIds[0]).maybeSingle();
-    const lessonName = lessonRow?.name || 'Ders';
+
+    // Ders grupları: ders denemesinde tek grup, genel denemede sınavdaki tüm dersler (tanımdaki sırayla)
+    const wantedRows = genel ? allRows.filter((r) => num(r.question_count) > 0) : allRows.filter((r) => lessonIds.includes(r.lesson_category_id));
+    if (!wantedRows.length) return res.status(400).json({ error: 'Bu sınav/ders için sınav tanımında soru sayısı girilmemiş.' });
+    const { data: lnames } = await supabaseAdmin.from('lesson_categories').select('id, name').in('id', wantedRows.map((r) => r.lesson_category_id));
+    const nameOf = new Map((lnames || []).map((l) => [l.id, l.name]));
+    const groupsMap = new Map();
+    wantedRows.forEach((r) => {
+      const nm = nameOf.get(r.lesson_category_id) || 'Ders';
+      if (!groupsMap.has(nm)) groupsMap.set(nm, { name: nm, ids: [], L: 0, order: r.sort_order != null ? r.sort_order : 9999 });
+      const g = groupsMap.get(nm);
+      g.ids.push(r.lesson_category_id); g.L += num(r.question_count); g.order = Math.min(g.order, r.sort_order != null ? r.sort_order : 9999);
+    });
+    const groups = [...groupsMap.values()].sort((a, b) => (a.order - b.order) || trSort(a.name, b.name));
+    const L = groups.reduce((s, g) => s + g.L, 0);
+    if (L <= 0) return res.status(400).json({ error: 'Bu ders için sınav tanımında soru sayısı girilmemiş.' });
+    const lessonName = genel ? 'Genel' : groups[0].name;
 
     // --- Konu / kazanım dağılımı ---
     const dist = await selectAll(() => supabaseAdmin.from('exam_distribution').select('level, ref_id, question_count, sort_order, excluded, parent_lesson_id').eq('exam_category_id', examCategoryId).order('ref_id'));
     const topicRowsAll = dist.filter((r) => r.level === 'topic' && !r.excluded && r.question_count > 0);
     const topicIdsAll = topicRowsAll.map((r) => r.ref_id);
-    if (!topicIdsAll.length) return res.status(400).json({ error: 'Bu ders için konu dağılımı tanımlanmamış.' });
+    if (!topicIdsAll.length) return res.status(400).json({ error: 'Bu sınav için konu dağılımı tanımlanmamış.' });
     const { data: topicDefs, error: te } = await supabaseAdmin.from('topics').select('id, name, lesson_category_id').in('id', topicIdsAll);
     if (te) throw te;
     const topicById = new Map((topicDefs || []).map((t) => [t.id, t]));
-    const myTopicRows = topicRowsAll
-      .filter((r) => { const t = topicById.get(r.ref_id); if (!t) return false; return r.parent_lesson_id ? myLessonIds.includes(r.parent_lesson_id) : myLessonIds.includes(t.lesson_category_id); })
-      .sort((a, b) => ((a.sort_order || 0) - (b.sort_order || 0)) || trSort(topicById.get(a.ref_id).name, topicById.get(b.ref_id).name));
-    const sumT = myTopicRows.reduce((s, r) => s + r.question_count, 0);
-    if (!myTopicRows.length || sumT !== L) return res.status(400).json({ error: `Sınav tanımında konuların toplamı (${sumT}) ders sayısına (${L}) eşit değil.` });
-    const myTopicIds = myTopicRows.map((r) => r.ref_id);
+    for (const g of groups) {
+      g.topicRows = topicRowsAll
+        .filter((r) => { const t = topicById.get(r.ref_id); if (!t) return false; return r.parent_lesson_id ? g.ids.includes(r.parent_lesson_id) : g.ids.includes(t.lesson_category_id); })
+        .sort((a, b) => ((a.sort_order || 0) - (b.sort_order || 0)) || trSort(topicById.get(a.ref_id).name, topicById.get(b.ref_id).name));
+      const sumT = g.topicRows.reduce((s, r) => s + r.question_count, 0);
+      if (!g.topicRows.length || sumT !== g.L) return res.status(400).json({ error: `${g.name}: sınav tanımında konuların toplamı (${sumT}) ders soru sayısına (${g.L}) eşit değil.` });
+    }
+    const orderedTopicRows = groups.flatMap((g) => g.topicRows.map((r) => ({ ...r, _ders: g.name })));
+    const myTopicIds = [...new Set(orderedTopicRows.map((r) => r.ref_id))];
 
     const { data: outDefs, error: oe } = await supabaseAdmin.from('learning_outcomes').select('id, name, topic_id').in('topic_id', myTopicIds);
     if (oe) throw oe;
@@ -162,7 +178,7 @@ export default async function handler(req, res) {
 
     const picked = []; // sırayla: { q, topicId }
     const shortages = [];
-    for (const tr of myTopicRows) {
+    for (const tr of orderedTopicRows) {
       const T = tr.ref_id;
       const topicName = topicById.get(T).name;
       const eligible = [...fetched.values()].filter((q) => {
@@ -188,7 +204,7 @@ export default async function handler(req, res) {
         if (p.length < free) shortages.push({ topic: topicName, missing: free - p.length });
         got.push(...p);
       }
-      got.forEach((q) => picked.push({ q, topicId: T }));
+      got.forEach((q) => picked.push({ q, topicId: T, ders: tr._ders }));
     }
     if (shortages.length) {
       const txt = shortages.map((s) => `${s.topic}${s.outcome ? ' › ' + s.outcome : ''}: ${s.missing} soru eksik`).join('; ');
@@ -219,13 +235,15 @@ export default async function handler(req, res) {
     picked.forEach((p, i) => {
       const page = i + 1;
       const oid = p.q.outcome_id != null && topicOfOutcome.get(p.q.outcome_id) === p.topicId ? p.q.outcome_id : qOutcomes(p.q).find((o) => topicOfOutcome.get(o) === p.topicId);
-      topicMap[page] = { ders: lessonName, konu: topicById.get(p.topicId).name, kazanim: oid != null ? (outName.get(oid) || '') : '' };
+      topicMap[page] = { ders: p.ders || lessonName, konu: topicById.get(p.topicId).name, kazanim: oid != null ? (outName.get(oid) || '') : '' };
       answerKey[page] = String(p.q.correct_answer).trim().toUpperCase();
     });
     const duration = cat.duration_min && totalAll > 0 ? Math.max(1, Math.round((cat.duration_min * L) / totalAll)) : Math.max(1, Math.round(L * 1.2));
     const d = new Date(Date.now() + 3 * 3600 * 1000);
     const pad = (n) => String(n).padStart(2, '0');
     const examName = `${cat.name} ${lessonName} Denemesi · ${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+    const sections = []; let pos = 0;
+    for (const g of groups) { const n = picked.filter((p) => p.ders === g.name).length; if (n) { sections.push({ name: g.name, start: pos + 1, end: pos + n }); pos += n; } }
     const ins = await supabaseAdmin.from('exams').insert([{
       name: examName,
       parent_id: null,
@@ -235,7 +253,7 @@ export default async function handler(req, res) {
       category_lesson: lessonName,
       duration,
       price: 0,
-      sections: [{ name: lessonName, start: 1, end: picked.length }],
+      sections,
       num_pages: picked.length,
       sort_order: 0,
       pdf_file: qName,
