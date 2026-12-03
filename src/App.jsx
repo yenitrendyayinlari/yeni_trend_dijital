@@ -537,7 +537,10 @@ export default function App() {
   const [previewTestIndex, setPreviewTestIndex] = useState(0);
 
   const [showAccountPage, setShowAccountPage] = useState(false);
-  const [accountTab, setAccountTab] = useState('exams');
+  const [accountTab, setAccountTab] = useState('ozet');
+  const [acctReport, setAcctReport] = useState(null); // /api/pool-test action:'report' sonucu
+  const [acctLoading, setAcctLoading] = useState(false);
+  const [myDenemeler, setMyDenemeler] = useState([]);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
@@ -7392,11 +7395,58 @@ export default function App() {
   );
 
   // Tüm sayfalarda aynı şekilde görünen üst menü: Sınavlarım, Sepet, Bildirim, Hesap (e-posta) menüsü
+  const loadAccountData = async () => {
+    if (!user) return;
+    setAcctLoading(true);
+    try {
+      const { data: sd } = await supabase.auth.getSession();
+      const token = sd?.session?.access_token;
+      const [rep, den] = await Promise.all([
+        fetch('/api/pool-test', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ action: 'report' }) })
+          .then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        supabase.from('exams').select(EXAM_PUBLIC_COLUMNS).eq('owner_email', user.email).order('created_at', { ascending: false }).limit(100),
+      ]);
+      setAcctReport(rep);
+      if (den && !den.error && den.data) {
+        const list = den.data.map(formatExamData);
+        setMyDenemeler(list);
+        setExams((prev) => [...list, ...prev.filter((x) => !list.some((l) => l.id === x.id))]);
+      }
+    } catch (e) { console.error('Hesap verisi yüklenemedi', e); }
+    setAcctLoading(false);
+  };
+
+  const renderBillingFields = () => (
+    <div>
+      <div style={{ display: 'grid', gap: '10px', marginBottom: '12px' }}>
+        <div>
+          <label className="yt-label">Ad Soyad</label>
+          <input type="text" value={billingDraft.fullName} onChange={(e) => setBillingDraft(prev => ({ ...prev, fullName: e.target.value }))} className="yt-input" style={{ width: '100%', boxSizing: 'border-box' }} />
+        </div>
+        <div>
+          <label className="yt-label">TC Kimlik No</label>
+          <input type="text" inputMode="numeric" maxLength={11} value={billingDraft.tcKimlikNo} onChange={(e) => setBillingDraft(prev => ({ ...prev, tcKimlikNo: e.target.value.replace(/\D/g, '').slice(0, 11) }))} className="yt-input" style={{ width: '100%', boxSizing: 'border-box' }} />
+        </div>
+        <div>
+          <label className="yt-label">Fatura E-posta Adresi</label>
+          <input type="email" value={billingDraft.invoiceEmail} onChange={(e) => setBillingDraft(prev => ({ ...prev, invoiceEmail: e.target.value }))} className="yt-input" style={{ width: '100%', boxSizing: 'border-box' }} />
+        </div>
+        <div>
+          <label className="yt-label">Adres</label>
+          <textarea value={billingDraft.address} onChange={(e) => setBillingDraft(prev => ({ ...prev, address: e.target.value }))} rows={2} className="yt-input" style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', fontFamily: 'inherit' }} />
+        </div>
+      </div>
+      <button onClick={() => saveMyBillingInfo(false)} disabled={savingBillingInfo} className="yt-btn yt-btn-primary yt-btn-block">
+        {savingBillingInfo ? 'Kaydediliyor...' : (myBillingInfo ? 'Bilgilerimi Güncelle' : 'Kaydet')}
+      </button>
+    </div>
+  );
+
   const renderHeaderRight = () => (
     <>
       {user && (
         <button
-          onClick={() => { setInspectingExamId(null); setActiveStudentExamId(null); setAccountTab('exams'); setShowAccountPage(true); setShowAccountMenu(false); fetchMyBillingInfo(); }}
+          onClick={() => { setInspectingExamId(null); setActiveStudentExamId(null); setAccountTab('ozet'); setShowAccountPage(true); setShowAccountMenu(false); loadAccountData(); }}
           className="yt-btn yt-btn-ghost"
         >
           Sınavlarım
@@ -7434,7 +7484,7 @@ export default function App() {
           {showAccountMenu && (
             <>
               <div onClick={() => setShowAccountMenu(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }}></div>
-              <div style={{ position: 'absolute', top: 'calc(100% + 8px)', right: 0, width: '280px', backgroundColor: 'var(--yt-paper-2)', border: '1px solid var(--yt-line)', borderRadius: '10px', boxShadow: 'var(--yt-shadow)', padding: '16px', zIndex: 50 }}>
+              <div style={{ position: 'absolute', top: 'calc(100% + 8px)', right: 0, width: '300px', maxHeight: '80vh', overflowY: 'auto', backgroundColor: 'var(--yt-paper-2)', border: '1px solid var(--yt-line)', borderRadius: '10px', boxShadow: 'var(--yt-shadow)', padding: '16px', zIndex: 50 }}>
                 <h4 className="yt-admin-section-title" style={{ marginTop: 0 }}>Şifre Değiştir</h4>
                 <form onSubmit={handleChangePassword}>
                   <div className="yt-field">
@@ -7475,6 +7525,12 @@ export default function App() {
                   </button>
                 </form>
                 <div style={{ borderTop: '1px solid var(--yt-line)', margin: '14px 0' }}></div>
+                <details onToggle={(e) => { if (e.target.open) fetchMyBillingInfo(); }}>
+                  <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: '0.9rem', color: 'var(--yt-ink)', marginBottom: '10px' }}>Fatura Bilgilerim</summary>
+                  <p style={{ color: 'var(--yt-graphite)', fontSize: '0.78rem', margin: '8px 0 12px' }}>Satın alma yaptığınızda fatura kesilebilmesi için gereklidir; yalnızca bu amaçla kullanılır.</p>
+                  {renderBillingFields()}
+                </details>
+                <div style={{ borderTop: '1px solid var(--yt-line)', margin: '14px 0' }}></div>
                 <button onClick={handleLogout} className="yt-btn yt-btn-ghost yt-btn-block" style={{ color: 'var(--yt-wrong)' }}>
                   Çıkış Yap
                 </button>
@@ -7491,8 +7547,34 @@ export default function App() {
   );
 
   if (showAccountPage && user) {
-    const myPurchases = exams.filter(e => studentPurchases[e.id]);
-    const mySolved = exams.filter(e => studentResultsMap[e.id]?.is_finished);
+    const rep = acctReport;
+    const pct = (r, t) => (t ? Math.round((r / t) * 100) : 0);
+    const finishedDen = myDenemeler.filter(e => studentResultsMap[e.id]?.is_finished).slice().reverse(); // eskiden yeniye
+    const openDen = myDenemeler.filter(e => !studentResultsMap[e.id]?.is_finished);
+    const weak = rep ? rep.outcomes.filter(o => o.solved >= 3).map(o => ({ ...o, rate: pct(o.right, o.solved) })).filter(o => o.rate < 70).sort((a, b) => a.rate - b.rate).slice(0, 8) : [];
+    const dayKeys = [];
+    for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); dayKeys.push(d.toISOString().slice(0, 10)); }
+    const dayMax = rep ? Math.max(1, ...dayKeys.map(k => rep.days?.[k] || 0)) : 1;
+    const netMax = Math.max(1, ...finishedDen.map(e => Math.abs(studentResultsMap[e.id].net || 0)));
+    const study = (o) => setSolve({ title: o.name, lessonIds: [o.lessonId].filter(Boolean), topicIds: [], outcomeIds: [o.id] });
+    const openReview = (e) => {
+      const res = studentResultsMap[e.id];
+      setActiveStudentExamId(e.id); setInspectingExamId(null); setStudentAnswers(res.answers || {}); setStudentCurrentPage(1);
+      setIsExamFinished(true); setShowResults(true); setViewingSolutionQ(false); setShowAccountPage(false); fetchAnswerKeyForReview(e.id);
+    };
+    const Tile = ({ label, value, sub }) => (
+      <div style={{ flex: '1 1 130px', padding: '14px 16px', border: '1px solid var(--yt-line)', borderRadius: '10px', background: 'var(--yt-paper)' }}>
+        <div style={{ fontSize: '0.74rem', color: 'var(--yt-graphite)', marginBottom: '4px' }}>{label}</div>
+        <div style={{ fontFamily: 'var(--yt-font-display)', fontSize: '1.6rem', fontWeight: 600, color: 'var(--yt-ink)' }}>{value}</div>
+        {sub && <div style={{ fontSize: '0.74rem', color: 'var(--yt-graphite)' }}>{sub}</div>}
+      </div>
+    );
+    const Bar = ({ p, color }) => (
+      <div style={{ flex: 1, height: '8px', borderRadius: '4px', background: 'var(--yt-line)', overflow: 'hidden' }}>
+        <div style={{ width: `${p}%`, height: '100%', background: color || 'var(--yt-correct)' }}></div>
+      </div>
+    );
+    const tabs = [['ozet', 'Özet'], ['denemeler', 'Denemeler'], ['testler', 'Testler']];
 
     return (
       <div className="yt-shell">
@@ -7509,142 +7591,160 @@ export default function App() {
 
         <div className="wrap" style={{ maxWidth: '840px', margin: '0 auto', padding: '32px 24px 60px' }}>
           <h1 style={{ fontFamily: 'var(--yt-font-display)', fontWeight: '600', fontSize: '1.5rem', color: 'var(--yt-ink)', margin: '0 0 4px' }}>Sınavlarım</h1>
-          <p style={{ color: 'var(--yt-graphite)', fontSize: '0.88rem', margin: '0 0 24px' }}>{user.email}</p>
+          <p style={{ color: 'var(--yt-graphite)', fontSize: '0.88rem', margin: '0 0 18px' }}>{user.email}</p>
 
-          <div>
-            <div className="yt-session-card" style={{ marginBottom: '20px' }}>
-              <h3 className="yt-admin-section-title">Satın Aldıklarım ({myPurchases.length})</h3>
-              {myPurchases.length === 0 ? (
-                <div style={{ color: 'var(--yt-graphite-soft)', fontSize: '0.9rem', textAlign: 'center', padding: '20px 0' }}>
-                  Henüz satın aldığınız bir içerik yok.
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '18px', flexWrap: 'wrap' }}>
+            {tabs.map(([k, l]) => (
+              <button key={k} onClick={() => setAccountTab(k)} className={accountTab === k ? 'yt-btn yt-btn-primary' : 'yt-btn yt-btn-outline'}>{l}</button>
+            ))}
+          </div>
+
+          {acctLoading && !rep && <div style={{ color: 'var(--yt-graphite)', padding: '30px 0', textAlign: 'center' }}>Yükleniyor…</div>}
+
+          {accountTab === 'ozet' && (!acctLoading || rep) && (
+            <div>
+              {(!rep || rep.totalAnswers === 0) && finishedDen.length === 0 ? (
+                <div className="yt-session-card" style={{ textAlign: 'center', color: 'var(--yt-graphite)', padding: '30px 20px' }}>
+                  Henüz çözdüğün bir soru yok. Ana sayfadan sınavını ve dersini seçip çözmeye başla; ilerlemen burada görünecek.
+                  <div style={{ marginTop: '14px' }}><button className="yt-btn yt-btn-primary" onClick={() => setShowAccountPage(false)}>Soru çözmeye başla</button></div>
                 </div>
               ) : (
-                <div className="yt-subtest-list">
-                  {myPurchases.map(e => (
-                    <div key={e.id} className="yt-subtest-row">
-                      <div style={{ flex: 1, minWidth: '160px' }}>
-                        <strong style={{ color: 'var(--yt-ink)' }}>{e.name || 'İsimsiz'}</strong>
-                        <div style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.74rem', color: 'var(--yt-graphite)', marginTop: '3px' }}>
-                          {e.categoryLesson} · {e.categoryExamType}
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => { setInspectingExamId(e.id); setShowAccountPage(false); }}
-                        className="yt-btn yt-btn-outline"
-                      >
-                        İçeriği Gör
-                      </button>
+                <>
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '20px' }}>
+                    <Tile label="Çözdüğün soru" value={rep?.uniqueSolved ?? 0} sub={`${rep?.totalAnswers ?? 0} cevap`} />
+                    <Tile label="Doğru oranı" value={`%${pct(rep?.right || 0, rep?.uniqueSolved || 0)}`} sub="son cevaplara göre" />
+                    <Tile label="Yanlışların" value={rep?.wrong ?? 0} sub="tekrar çözülebilir" />
+                    <Tile label="Biten deneme" value={finishedDen.length} />
+                  </div>
+
+                  <div className="yt-session-card" style={{ marginBottom: '20px' }}>
+                    <h3 className="yt-admin-section-title">Son 14 gün</h3>
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: '4px', height: '80px' }}>
+                      {dayKeys.map(k => { const v = rep?.days?.[k] || 0; return (
+                        <div key={k} title={`${k}: ${v} soru`} style={{ flex: 1, height: `${Math.max(3, (v / dayMax) * 100)}%`, background: v ? 'var(--yt-ink)' : 'var(--yt-line)', borderRadius: '3px 3px 0 0', opacity: v ? 0.85 : 1 }}></div>
+                      ); })}
                     </div>
-                  ))}
-                </div>
+                  </div>
+
+                  <div className="yt-session-card" style={{ marginBottom: '20px' }}>
+                    <h3 className="yt-admin-section-title">Çalışman gereken kazanımlar</h3>
+                    {weak.length === 0 ? (
+                      <div style={{ color: 'var(--yt-graphite)', fontSize: '0.9rem' }}>Henüz belirgin bir zayıf alanın yok (bir kazanımda en az 3 soru çözmen gerekir).</div>
+                    ) : (
+                      <div className="yt-subtest-list">
+                        {weak.map(o => (
+                          <div key={o.id} className="yt-subtest-row">
+                            <div style={{ flex: 1, minWidth: '180px' }}>
+                              <strong style={{ color: 'var(--yt-ink)' }}>{o.name}</strong>
+                              <div style={{ fontSize: '0.74rem', color: 'var(--yt-graphite)', margin: '3px 0 6px' }}>{[o.lessonName, o.topicName].filter(Boolean).join(' · ')} · {o.right}/{o.solved} doğru</div>
+                              <Bar p={o.rate} color="var(--yt-wrong)" />
+                            </div>
+                            <button className="yt-btn yt-btn-outline" onClick={() => study(o)}>Bu kazanımı çalış</button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {finishedDen.length > 0 && (
+                    <div className="yt-session-card">
+                      <h3 className="yt-admin-section-title">Deneme netlerin</h3>
+                      <div style={{ display: 'flex', alignItems: 'flex-end', gap: '6px', height: '90px' }}>
+                        {finishedDen.slice(-12).map(e => { const n = studentResultsMap[e.id].net || 0; return (
+                          <div key={e.id} title={`${e.name}: net ${n}`} style={{ flex: 1, height: `${Math.max(4, (Math.max(0, n) / netMax) * 100)}%`, background: 'var(--yt-correct)', borderRadius: '3px 3px 0 0' }}></div>
+                        ); })}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
+          )}
 
+          {accountTab === 'denemeler' && (
             <div className="yt-session-card">
-              <h3 className="yt-admin-section-title">Çözdüğüm Testler ({mySolved.length})</h3>
-              {mySolved.length === 0 ? (
-                <div style={{ color: 'var(--yt-graphite-soft)', fontSize: '0.9rem', textAlign: 'center', padding: '20px 0' }}>
-                  Henüz tamamladığınız bir test yok.
-                </div>
+              <h3 className="yt-admin-section-title">Denemelerim ({myDenemeler.length})</h3>
+              {myDenemeler.length === 0 ? (
+                <div style={{ color: 'var(--yt-graphite-soft)', fontSize: '0.9rem', textAlign: 'center', padding: '20px 0' }}>Henüz oluşturduğun bir deneme yok.</div>
               ) : (
                 <div className="yt-subtest-list">
-                  {mySolved.map(e => {
+                  {[...openDen, ...finishedDen.slice().reverse()].map(e => {
                     const res = studentResultsMap[e.id];
+                    const done = !!res?.is_finished;
+                    const started = !done && res?.answers && Object.keys(res.answers).length > 0;
                     return (
                       <div key={e.id} className="yt-subtest-row">
-                        <div className="yt-subtest-bubble done">✓</div>
+                        <div className={`yt-subtest-bubble ${done ? 'done' : ''}`}>{done ? '✓' : '…'}</div>
                         <div style={{ flex: 1, minWidth: '160px' }}>
-                          <strong style={{ color: 'var(--yt-ink)' }}>{e.name || 'İsimsiz Test'}</strong>
-                          <div style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.74rem', color: 'var(--yt-graphite)', marginTop: '3px', display: 'flex', gap: '10px' }}>
-                            <span style={{ color: 'var(--yt-correct)' }}>D: {res.correct}</span>
-                            <span style={{ color: 'var(--yt-wrong)' }}>Y: {res.wrong}</span>
-                            <span>Net: {res.net}</span>
+                          <strong style={{ color: 'var(--yt-ink)' }}>{e.name || 'Deneme'}</strong>
+                          <div style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.74rem', color: 'var(--yt-graphite)', marginTop: '3px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                            {done ? (<>
+                              <span style={{ color: 'var(--yt-correct)' }}>D: {res.correct}</span>
+                              <span style={{ color: 'var(--yt-wrong)' }}>Y: {res.wrong}</span>
+                              <span>Boş: {res.empty}</span>
+                              <span>Net: {res.net}</span>
+                            </>) : <span>{started ? 'Devam ediyor' : 'Başlanmadı'}</span>}
                           </div>
                         </div>
-                        <button
-                          onClick={() => {
-                            setActiveStudentExamId(e.id);
-                            setInspectingExamId(null);
-                            setStudentAnswers(res.answers || {});
-                            setStudentCurrentPage(1);
-                            setIsExamFinished(true);
-                            setShowResults(true);
-                            setViewingSolutionQ(false);
-                            setShowAccountPage(false);
-                            fetchAnswerKeyForReview(e.id);
-                          }}
-                          className="yt-btn yt-btn-outline"
-                        >
-                          Sonucu İncele
-                        </button>
+                        {done ? (
+                          <button onClick={() => openReview(e)} className="yt-btn yt-btn-outline">Sonuç ve rapor</button>
+                        ) : (
+                          <button onClick={() => { setShowAccountPage(false); startExam(e); }} className="yt-btn yt-btn-primary">{started ? 'Devam et' : 'Başla'}</button>
+                        )}
                       </div>
                     );
                   })}
                 </div>
               )}
             </div>
+          )}
 
-            <div className="yt-session-card" style={{ marginTop: '20px' }}>
-              <h3 className="yt-admin-section-title">Fatura Bilgilerim</h3>
-              <p style={{ color: 'var(--yt-graphite)', fontSize: '0.84rem', margin: '0 0 16px' }}>
-                Satın aldığınız içerikler için fatura kesilebilmesi amacıyla bu bilgileri
-                doldurmanız gerekiyor. Bilgileriniz yalnızca fatura düzenlemek için kullanılır.
-              </p>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 'bold', color: 'var(--yt-ink)', marginBottom: '4px' }}>Ad Soyad</label>
-                  <input
-                    type="text"
-                    value={billingDraft.fullName}
-                    onChange={(e) => setBillingDraft(prev => ({ ...prev, fullName: e.target.value }))}
-                    className="yt-input"
-                    style={{ width: '100%', boxSizing: 'border-box' }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 'bold', color: 'var(--yt-ink)', marginBottom: '4px' }}>TC Kimlik No</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={11}
-                    value={billingDraft.tcKimlikNo}
-                    onChange={(e) => setBillingDraft(prev => ({ ...prev, tcKimlikNo: e.target.value.replace(/\D/g, '').slice(0, 11) }))}
-                    className="yt-input"
-                    style={{ width: '100%', boxSizing: 'border-box' }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 'bold', color: 'var(--yt-ink)', marginBottom: '4px' }}>Fatura E-posta Adresi</label>
-                  <input
-                    type="email"
-                    value={billingDraft.invoiceEmail}
-                    onChange={(e) => setBillingDraft(prev => ({ ...prev, invoiceEmail: e.target.value }))}
-                    className="yt-input"
-                    style={{ width: '100%', boxSizing: 'border-box' }}
-                  />
-                </div>
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 'bold', color: 'var(--yt-ink)', marginBottom: '4px' }}>Adres</label>
-                  <textarea
-                    value={billingDraft.address}
-                    onChange={(e) => setBillingDraft(prev => ({ ...prev, address: e.target.value }))}
-                    rows={2}
-                    className="yt-input"
-                    style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', fontFamily: 'inherit' }}
-                  />
-                </div>
+          {accountTab === 'testler' && (!acctLoading || rep) && (
+            <div>
+              <div className="yt-session-card" style={{ marginBottom: '20px' }}>
+                <h3 className="yt-admin-section-title">Derslere göre</h3>
+                {!rep || rep.lessons.length === 0 ? (
+                  <div style={{ color: 'var(--yt-graphite-soft)', fontSize: '0.9rem', textAlign: 'center', padding: '20px 0' }}>Henüz konu testi çözmedin.</div>
+                ) : rep.lessons.map(l => (
+                  <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 0' }}>
+                    <div style={{ width: '38%', minWidth: '110px', fontSize: '0.9rem', color: 'var(--yt-ink)' }}>{l.name}</div>
+                    <Bar p={pct(l.right, l.solved)} />
+                    <div style={{ width: '90px', textAlign: 'right', fontFamily: 'var(--yt-font-mono)', fontSize: '0.78rem', color: 'var(--yt-graphite)' }}>{l.right}/{l.solved} · %{pct(l.right, l.solved)}</div>
+                  </div>
+                ))}
               </div>
-              <button
-                onClick={() => saveMyBillingInfo(false)}
-                disabled={savingBillingInfo}
-                className="yt-btn yt-btn-primary"
-              >
-                {savingBillingInfo ? 'Kaydediliyor...' : (myBillingInfo ? 'Bilgilerimi Güncelle' : 'Kaydet')}
-              </button>
+              {rep && rep.outcomes.length > 0 && (
+                <div className="yt-session-card">
+                  <h3 className="yt-admin-section-title">Kazanımlara göre ({rep.outcomes.length})</h3>
+                  <div className="yt-subtest-list">
+                    {rep.outcomes.slice().sort((a, b) => pct(a.right, a.solved) - pct(b.right, b.solved) || b.solved - a.solved).map(o => (
+                      <div key={o.id} className="yt-subtest-row">
+                        <div style={{ flex: 1, minWidth: '180px' }}>
+                          <strong style={{ color: 'var(--yt-ink)', fontSize: '0.9rem' }}>{o.name}</strong>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--yt-graphite)', margin: '3px 0 6px' }}>{[o.lessonName, o.topicName].filter(Boolean).join(' · ')} · {o.right}/{o.solved} doğru</div>
+                          <Bar p={pct(o.right, o.solved)} color={pct(o.right, o.solved) < 70 ? 'var(--yt-wrong)' : 'var(--yt-correct)'} />
+                        </div>
+                        <button className="yt-btn yt-btn-outline" onClick={() => study(o)}>Çalış</button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
       <Footer />
+      {solve && (
+        <KonuTesti
+          title={solve.title}
+          lessonIds={solve.lessonIds}
+          topicIds={solve.topicIds}
+          outcomeIds={solve.outcomeIds}
+          user={user}
+          onNeedLogin={(mode) => { setAuthMode(mode); setShowAuthModal(true); }}
+          onClose={() => { setSolve(null); loadAccountData(); }}
+        />
+      )}
       {renderCartDrawer()}
       {renderBillingGateModal()}
       {renderNotifDrawer()}
