@@ -203,6 +203,17 @@ export default async function handler(req, res) {
         if (p.length < c) shortages.push({ topic: topicName, outcome: outName.get(o.id), missing: c - p.length });
         got.push(...p);
       }
+      // Serbest sorular: önce FARKLI kazanımlardan birer soru (kazanımlar rastgele sırayla), kazanım sayısı yetmezse ikinci tur
+      let freeLeft = need - got.length;
+      for (let round = 0; round < 6 && freeLeft > 0; round++) {
+        let any = false;
+        for (const o of shuffle(outsOfT)) {
+          if (freeLeft <= 0) break;
+          const p = pickFrom(eligible.filter((q) => qOutcomes(q).includes(o.id)), 1);
+          if (p.length) { got.push(...p); freeLeft -= p.length; any = true; }
+        }
+        if (!any) break;
+      }
       const free = need - got.length;
       if (free > 0) {
         const p = pickFrom(eligible, free);
