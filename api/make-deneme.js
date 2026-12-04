@@ -84,7 +84,8 @@ export default async function handler(req, res) {
     // --- Sınav ve ders tanımı ---
     const { data: cat, error: ce } = await supabaseAdmin.from('exam_categories').select('id, name, duration_min').eq('id', examCategoryId).maybeSingle();
     if (ce || !cat) return res.status(404).json({ error: 'Sınav bulunamadı.' });
-    const ecl = await supabaseAdmin.from('exam_category_lessons').select('lesson_category_id, question_count, sort_order').eq('exam_category_id', examCategoryId);
+    let ecl = await supabaseAdmin.from('exam_category_lessons').select('lesson_category_id, question_count, sort_order, section_name').eq('exam_category_id', examCategoryId);
+    if (ecl.error) ecl = await supabaseAdmin.from('exam_category_lessons').select('lesson_category_id, question_count, sort_order').eq('exam_category_id', examCategoryId); // section_name sütunu henüz yoksa
     if (ecl.error) throw ecl.error;
     const allRows = ecl.data || [];
     const totalAll = allRows.reduce((s, r) => s + num(r.question_count), 0);
@@ -101,11 +102,15 @@ export default async function handler(req, res) {
     const groupsMap = new Map();
     wantedRows.forEach((r) => {
       const nm = nameOf.get(r.lesson_category_id) || 'Ders';
-      if (!groupsMap.has(nm)) groupsMap.set(nm, { name: nm, ids: [], L: 0, order: r.sort_order != null ? r.sort_order : 9999 });
+      if (!groupsMap.has(nm)) groupsMap.set(nm, { name: nm, section: genel ? ((r.section_name || '').trim() || null) : null, ids: [], L: 0, order: r.sort_order != null ? r.sort_order : 9999 });
       const g = groupsMap.get(nm);
       g.ids.push(r.lesson_category_id); g.L += num(r.question_count); g.order = Math.min(g.order, r.sort_order != null ? r.sort_order : 9999);
     });
-    const groups = [...groupsMap.values()].sort((a, b) => (a.order - b.order) || trSort(a.name, b.name));
+    let groups = [...groupsMap.values()].sort((a, b) => (a.order - b.order) || trSort(a.name, b.name));
+    // Aynı bölümdeki dersler yan yana gelsin (bölümler ilk göründükleri sırayla)
+    const secKey = (g) => g.section || g.name;
+    const secOrder = []; groups.forEach((g) => { if (!secOrder.includes(secKey(g))) secOrder.push(secKey(g)); });
+    groups = groups.map((g, i) => ({ g, i })).sort((a, b) => (secOrder.indexOf(secKey(a.g)) - secOrder.indexOf(secKey(b.g))) || (a.i - b.i)).map((x) => x.g);
     const L = groups.reduce((s, g) => s + g.L, 0);
     if (L <= 0) return res.status(400).json({ error: 'Bu ders için sınav tanımında soru sayısı girilmemiş.' });
     const lessonName = genel ? 'Genel' : groups[0].name;
@@ -259,7 +264,12 @@ export default async function handler(req, res) {
     const pad = (n) => String(n).padStart(2, '0');
     const examName = `${cat.name} ${lessonName} Denemesi · ${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
     const sections = []; let pos = 0;
-    for (const g of groups) { const n = picked.filter((p) => p.ders === g.name).length; if (n) { sections.push({ name: g.name, start: pos + 1, end: pos + n }); pos += n; } }
+    for (const g of groups) {
+      const n = picked.filter((p) => p.ders === g.name).length; if (!n) continue;
+      const last = sections[sections.length - 1];
+      if (last && last.name === secKey(g)) last.end = pos + n; else sections.push({ name: secKey(g), start: pos + 1, end: pos + n });
+      pos += n;
+    }
     const ins = await supabaseAdmin.from('exams').insert([{
       name: examName,
       parent_id: null,
