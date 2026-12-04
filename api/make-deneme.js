@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { PDFDocument } from 'pdf-lib';
+import { checkLimit } from './_limits.js';
 
 // Öğrenci için ANLIK DENEME üretir: sınav tanımındaki (Tanımla > Sınavlar > İçerik ve dağılım) ders / konu / kazanım
 // sayılarına göre soru havuzundan rastgele soru seçer, soru ve çözüm PDF'lerini birleştirir ve o öğrenciye ait
@@ -91,6 +92,10 @@ export default async function handler(req, res) {
     // Ders grupları: ders denemesinde tek grup, genel denemede sınavdaki tüm dersler (tanımdaki sırayla)
     const wantedRows = genel ? allRows.filter((r) => num(r.question_count) > 0) : allRows.filter((r) => lessonIds.includes(r.lesson_category_id));
     if (!wantedRows.length) return res.status(400).json({ error: 'Bu sınav/ders için sınav tanımında soru sayısı girilmemiş.' });
+    // Kullanım sınırı: deneme, günlük hakkın içinden soru sayısı kadar düşer (süre penceresine takılmaz)
+    const nWanted = wantedRows.reduce((t, r) => t + num(r.question_count), 0);
+    const lim = await checkLimit(supabaseAdmin, u.user.id, email, { asking: nWanted, isDeneme: true });
+    if (lim) return res.status(200).json({ limited: true, needed: nWanted, ...lim, error: `Bu deneme ${nWanted} soruluk; bugünkü kalan hakkın yetmiyor. Hakkın yarın yenilenir ya da Pro kodu girebilirsin.` });
     const { data: lnames } = await supabaseAdmin.from('lesson_categories').select('id, name').in('id', wantedRows.map((r) => r.lesson_category_id));
     const nameOf = new Map((lnames || []).map((l) => [l.id, l.name]));
     const groupsMap = new Map();
@@ -269,6 +274,8 @@ export default async function handler(req, res) {
       const batch = (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : undefined;
       await supabaseAdmin.from('question_pool_usage').insert(picked.map((p) => ({ pool_question_id: p.q.id, exam_id: exam.id, batch_id: batch })));
     } catch (e) { console.error('usage kaydı', e); }
+
+    try { await supabaseAdmin.from('usage_log').insert({ user_id: u.user.id, kind: 'deneme', amount: picked.length }); } catch (e) { console.error('usage_log', e); }
 
     return res.status(200).json({ exam });
   } catch (e) {

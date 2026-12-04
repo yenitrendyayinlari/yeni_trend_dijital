@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { checkLimit, getSettings, getProUntil, getUsage } from './_limits.js';
 
 // Öğrenci tarafı konu testi: soruları SUNUCUDA seçer, böylece question_pool
 // tablosu admin-only kalır ve doğru cevap tarayıcıya cevap verilmeden gitmez.
@@ -30,11 +31,11 @@ export default async function handler(req, res) {
   // Giriş yapmamış (misafir) öğrenci de başlayabilir; GUEST_LIMIT sorudan sonra giriş istenir.
   // Geçersiz bir jeton gelirse misafir sayılmaz, 401 döner (oturum süresi dolmuş olabilir).
   const token = (req.headers.authorization || '').replace(/^Bearer /, '');
-  let userId = null;
+  let userId = null, userEmail = null;
   if (token) {
     const { data: u, error: ue } = await supabaseAdmin.auth.getUser(token);
     if (ue || !u?.user) return res.status(401).json({ error: 'Oturum geçersiz, tekrar giriş yapın.' });
-    userId = u.user.id;
+    userId = u.user.id; userEmail = u.user.email;
   }
   const { action } = req.body || {};
 
@@ -46,6 +47,8 @@ export default async function handler(req, res) {
       const seen = new Set(ids(req.body.seen));
       if (!lessonIds.length) return res.status(400).json({ error: 'Ders seçilmedi.' });
       if (!userId && seen.size >= GUEST_LIMIT) return res.status(200).json({ needLogin: true, limit: GUEST_LIMIT });
+      const lim = await checkLimit(supabaseAdmin, userId, userEmail);
+      if (lim) return res.status(200).json({ limited: true, ...lim });
 
       // Havuzdaki uygun soruların id'leri (sayfa sayfa)
       const all = [];
@@ -102,6 +105,24 @@ export default async function handler(req, res) {
       return res.status(200).json({ correct, isCorrect, solutionUrl: await signed(row.solution_pdf_file) });
     }
 
+    if (action === 'redeem') {
+      if (!userId) return res.status(401).json({ error: 'Giriş gerekli.' });
+      const code = String(req.body.code || '').trim().toUpperCase();
+      if (!code) return res.status(400).json({ error: 'Kodu yazın.' });
+      const { data: pc } = await supabaseAdmin.from('promo_codes').select('*').eq('code', code).maybeSingle();
+      if (!pc || !pc.active) return res.status(200).json({ ok: false, error: 'Kod geçersiz.' });
+      if (pc.expires_at && new Date(pc.expires_at).getTime() < Date.now()) return res.status(200).json({ ok: false, error: 'Bu kodun süresi dolmuş.' });
+      if (pc.max_uses != null && pc.used_count >= pc.max_uses) return res.status(200).json({ ok: false, error: 'Bu kodun kullanım hakkı dolmuş.' });
+      const { error: re } = await supabaseAdmin.from('promo_redemptions').insert({ code, user_id: userId });
+      if (re) return res.status(200).json({ ok: false, error: 'Bu kodu daha önce kullandınız.' });
+      await supabaseAdmin.from('promo_codes').update({ used_count: pc.used_count + 1 }).eq('code', code);
+      const cur = await getProUntil(supabaseAdmin, userId);
+      const base = cur && cur.getTime() > Date.now() ? cur.getTime() : Date.now();
+      const until = new Date(base + pc.days * 86400000).toISOString();
+      await supabaseAdmin.from('user_access').upsert({ user_id: userId, pro_until: until });
+      return res.status(200).json({ ok: true, days: pc.days, proUntil: until });
+    }
+
     if (action === 'report') {
       if (!userId) return res.status(401).json({ error: 'Giriş gerekli.' });
       // Öğrencinin tüm cevapları (en eski -> en yeni); soru başına SON cevap sayılır
@@ -143,6 +164,12 @@ export default async function handler(req, res) {
         totalAnswers: rows.length, uniqueSolved: qids.length,
         right: qids.filter((id) => last.get(id) === true).length, wrong: qids.filter((id) => last.get(id) === false).length,
         lessons, outcomes, days,
+        access: await (async () => {
+          const st = await getSettings(supabaseAdmin);
+          const pro = await getProUntil(supabaseAdmin, userId);
+          const u = await getUsage(supabaseAdmin, userId, st);
+          return { proUntil: pro && pro.getTime() > Date.now() ? pro.toISOString() : null, limitsEnabled: st.limits_enabled !== false && st.limits_enabled !== 'false', windowLimit: Number(st.window_questions), dailyLimit: Number(st.daily_questions), ...u };
+        })(),
       });
     }
 
