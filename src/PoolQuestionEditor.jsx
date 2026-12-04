@@ -4,7 +4,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Extension, Node } from '@tiptap/core';
 import { TextStyle, FontSize, FontFamily } from '@tiptap/extension-text-style';
-import { Table, TableRow, TableHeader, TableCell, TableView } from '@tiptap/extension-table';
+import { tableExtensions, TABLE_CSS, TABLE_TEMPLATES, insertTemplate, setCellAttrs, applyBorders, cellInfo, flattenVerticalCells } from './PqTableExt';
 import { selectedRect } from '@tiptap/pm/tables';
 import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -228,53 +228,7 @@ const TabKey = Extension.create({
   },
 });
 
-// Tablo: çerçeve kalınlığı (pt) ve "yazıya göre genişlik" tablo özelliği; satır yüksekliği (mm, en az) satır özelliği.
-class PqTableView extends TableView {
-  constructor(node, cellMinWidth, view, attrs) { super(node, cellMinWidth, view, attrs); this.pqApply(node); }
-  update(node) { const ok = super.update(node); if (ok) this.pqApply(node); return ok; }
-  pqApply(node) {
-    const bw = node.attrs.borderW == null ? 0.75 : node.attrs.borderW;
-    this.table.style.setProperty('--bw', `${(bw * PX_PER_PT).toFixed(2)}px`);
-    this.table.classList.toggle('pq-noborder', bw <= 0);
-    this.table.classList.toggle('pq-fit', !!node.attrs.fit);
-  }
-}
-const PqTable = Table.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      borderW: { default: 0.75, parseHTML: (el) => { const v = el.getAttribute('data-bw'); return v == null ? 0.75 : Number(v); }, renderHTML: (a) => ({ 'data-bw': a.borderW }) },
-      fit: { default: false, parseHTML: (el) => el.getAttribute('data-fit') === '1', renderHTML: (a) => (a.fit ? { 'data-fit': '1' } : {}) },
-    };
-  },
-});
-// Hücre kenarlıkları (pt; InDesign'daki hücre çizgileri) ve iç boşluk [üst, sağ, alt, sol] (pt). Tablo çerçevesi 0 iken yalnızca bu çizgiler görünür.
-const edgeAttr = (key, name, css) => ({
-  default: null,
-  parseHTML: (el) => { const v = el.getAttribute(name); return v == null ? null : Number(v); },
-  renderHTML: (a) => (a[key] > 0 ? { [name]: a[key], style: `${css}:${(a[key] * PX_PER_PT).toFixed(2)}px solid #000` } : {}),
-});
-const pqCellAttrs = () => ({
-  bT: edgeAttr('bT', 'data-bt', 'border-top'),
-  bB: edgeAttr('bB', 'data-bb', 'border-bottom'),
-  bL: edgeAttr('bL', 'data-bl', 'border-left'),
-  bR: edgeAttr('bR', 'data-br', 'border-right'),
-  pad: {
-    default: null,
-    parseHTML: (el) => { const v = el.getAttribute('data-pad'); return v ? v.split(',').map(Number) : null; },
-    renderHTML: (a) => (Array.isArray(a.pad) ? { 'data-pad': a.pad.join(','), style: `padding:${a.pad.map((v) => `${(v * PX_PER_PT).toFixed(2)}px`).join(' ')}` } : {}),
-  },
-});
-const PqCell = TableCell.extend({ addAttributes() { return { ...this.parent?.(), ...pqCellAttrs() }; } });
-const PqHeader = TableHeader.extend({ addAttributes() { return { ...this.parent?.(), ...pqCellAttrs() }; } });
-const PqTableRow = TableRow.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      rowH: { default: null, parseHTML: (el) => { const v = el.getAttribute('data-rh'); return v == null ? null : Number(v); }, renderHTML: (a) => (a.rowH == null ? {} : { 'data-rh': a.rowH, style: `height:${(a.rowH * MM_PX).toFixed(1)}px` }) },
-    };
-  },
-});
+// Tablo eklentileri (hücre çizgileri, iç boşluk, dikey yazı, zemin rengi, satır/sütun çekme, şablonlar) PqTableExt.js içinde.
 
 // Alt çizgi ayarı (InDesign "Underline Options"): kalınlık ve ofset (pt). Ofset = taban çizgisinden çizginin üstüne uzaklık.
 // Tarayıcının kendi altı çizgisi (kalınlık/ofset ayarlanamıyor, PDF'e de yansımıyor) yerine metnin altına ince kenarlık çizilir.
@@ -420,7 +374,7 @@ const Fraction = Node.create({
 const baseExtensions = () => [
   StarterKit.configure({ heading: false, blockquote: false, codeBlock: false, code: false, horizontalRule: false, link: false, trailingNode: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false, strike: false }),
   TextStyle, FontSize, FontFamily, LetterSpacing, ParaFormat, TabKey, PlainPaste, SelKeep, UnderlineStyle,
-  PqTable.configure({ resizable: true, View: PqTableView }), PqTableRow, PqHeader, PqCell,
+  ...tableExtensions(),
   Subscript, Superscript,
   TextAlign.configure({ types: ['paragraph'] }),
   ResizableImage,
@@ -1116,6 +1070,8 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
   const [hInput, setHInput] = useState(String(src.h || 9));
   const [hyph, setHyph] = useState(src.hyph !== false); // tireleme (kelime bölme)
   const [showTable, setShowTable] = useState(false);
+  const [bWeight, setBWeight] = useState(0.75); // hücre çizgisi kalınlığı (pt)
+  const [bWhole, setBWhole] = useState(false); // çizgiler: seçili hücreler / tüm tablo
   const [showTabs, setShowTabs] = useState(false);
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } };
   const [zoom, setZoomState] = useState(() => Math.min(250, Math.max(50, Number(lsGet('pqZoom', 125)) || 125))); // sayfa görünümü yakınlaştırma (%)
@@ -1557,6 +1513,8 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
       const clone = node.cloneNode(true);
       clone.style.boxShadow = 'none';
       idoc.body.appendChild(clone);
+      clone.querySelectorAll('.column-resize-handle').forEach((h) => h.remove());
+      flattenVerticalCells(clone); // dikey yazılı hücreler: html2canvas writing-mode çizemez, döndürülmüş kutuya çevrilir
       // Tireleme kapalıyken metindeki gizli (yumuşak) tire karakterleri (U+00AD, InDesign'dan gelen isteğe bağlı tireler) PDF'e taşınmasın.
       if (!hyph) {
         const tw = idoc.createTreeWalker(clone, 4 /* NodeFilter.SHOW_TEXT */);
@@ -1804,6 +1762,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
     ed.view.dispatch(tr);
   };
   const ti = tableInfo();
+  const ci = inTable ? cellInfo(ed) : null;
 
   // Seçili şık paragraflarını asılı girintiye çevirir: sol girinti 7 mm, ilk satır -7 mm,
   // "A) metin" -> "A)<tab>metin" (InDesign'daki şık düzeni).
@@ -1983,6 +1942,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
         .pq-page .ProseMirror .selectedCell:after { content: ''; position: absolute; inset: 0; background: rgba(37,99,235,0.18); pointer-events: none; }
         .pq-page .ProseMirror .column-resize-handle { position: absolute; right: -2px; top: 0; bottom: 0; width: 4px; background: #2563eb; pointer-events: none; }
         .pq-page .ProseMirror .tableWrapper { overflow-x: auto; }
+        ${TABLE_CSS}
         .pq-page .ProseMirror img { max-width: 100%; vertical-align: middle; }
         .pq-page .ProseMirror img.ProseMirror-selectednode { outline: 2px solid #2563eb; }
         .pq-page .ProseMirror sub, .pq-page .ProseMirror sup { line-height: 0; }
@@ -2228,6 +2188,14 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
                     <label style={{ fontSize: '0.75rem' }}>Satır<br /><input type="text" inputMode="numeric" value={tRows} onChange={(e) => setTRows(e.target.value)} style={{ width: '50px', height: '28px', boxSizing: 'border-box' }} /></label>
                     <label style={{ fontSize: '0.75rem' }}>Sütun<br /><input type="text" inputMode="numeric" value={tCols} onChange={(e) => setTCols(e.target.value)} style={{ width: '50px', height: '28px', boxSizing: 'border-box' }} /></label>
                     <button onMouseDown={keep} onClick={addTable} style={{ height: '28px', padding: '0 12px', borderRadius: '5px', border: 'none', backgroundColor: '#2563eb', color: '#fff', fontWeight: 'bold', cursor: 'pointer' }}>Ekle</button>
+                    <div style={{ flexBasis: '100%', borderTop: '1px solid #e2e8f0', paddingTop: '8px', marginTop: '2px' }}>
+                      <div style={{ fontSize: '0.72rem', color: '#64748b', marginBottom: '4px' }}>Hazır tablolar</div>
+                      {TABLE_TEMPLATES.map((t) => (
+                        <button key={t.key} title={t.hint} onMouseDown={keep} onClick={() => { insertTemplate(ed, t.key); setShowTable(false); }} style={{ display: 'block', width: '100%', textAlign: 'left', padding: '5px 8px', marginBottom: '3px', borderRadius: '5px', border: '1px solid #e2e8f0', backgroundColor: '#f8fafc', cursor: 'pointer', fontSize: '0.78rem' }}>
+                          <b>{t.label}</b> <span style={{ color: '#94a3b8' }}>· {t.hint}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </span>
@@ -2255,6 +2223,46 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
                   <input type="checkbox" checked={ti.fit} onMouseDown={keep} onChange={(e) => tblFit(e.target.checked)} />Genişlik yazıya göre
                 </label>
                 <button title="Elle verilen sütun genişliklerini sıfırlar (sayfaya eşit yayılır)" onMouseDown={keep} onClick={tblResetW} style={tbBtn(false)}>Genişliği sıfırla</button>
+              </div>
+            )}
+            {inTable && ci && (
+              <div style={{ ...rowStyle, borderTop: '1px dashed #cbd5e1', marginTop: '2px' }}>
+                <span style={rowTag} title="Hücre (fareyle sürükleyerek birden fazla hücre seçebilirsiniz)">▢</span>
+                <span style={{ fontSize: '0.72rem', color: '#475569' }}>Yazı yönü</span>
+                {[[null, 'Aa →', 'Yatay yazı'], ['down', 'Aa ↓', 'Dikey: yukarıdan aşağı'], ['up', 'Aa ↑', 'Dikey: aşağıdan yukarı']].map(([v, t, tt]) => (
+                  <button key={String(v)} title={tt} onMouseDown={keep} onClick={() => setCellAttrs(ed, { vt: v })} style={tbBtn((ci.vt || null) === v)}>{t}</button>
+                ))}
+                <span style={{ fontSize: '0.72rem', color: '#475569', marginLeft: '6px' }}>Hizala</span>
+                {[[null, '⤒', 'Üste'], ['middle', '↕', 'Ortaya'], ['bottom', '⤓', 'Alta']].map(([v, t, tt]) => (
+                  <button key={String(v)} title={'Dikey hizalama: ' + tt} onMouseDown={keep} onClick={() => setCellAttrs(ed, { va: v })} style={tbBtn((ci.va || null) === v)}>{t}</button>
+                ))}
+                <NumField label="Yan boşluk" title="Hücre içi sol/sağ boşluk (mm). Yazının çizgilere uzaklığı" width={44} unit="mm" step={0.5}
+                  value={Array.isArray(ci.pad) ? Math.round(ci.pad[3] * 25.4 / 72 * 10) / 10 : null} onEnterDone={refocus}
+                  onCommit={(v) => { const h = Math.max(0, (v == null ? 1.2 : v)) * 72 / 25.4; setCellAttrs(ed, (a) => { const o = Array.isArray(a.pad) ? a.pad : [1.4, 3.5, 1.4, 3.5]; return { pad: [o[0], h, o[2], h] }; }); }} />
+                <NumField label="Üst/alt boşluk" title="Hücre içi üst/alt boşluk (mm)" width={44} unit="mm" step={0.5}
+                  value={Array.isArray(ci.pad) ? Math.round(ci.pad[0] * 25.4 / 72 * 10) / 10 : null} onEnterDone={refocus}
+                  onCommit={(v) => { const h = Math.max(0, (v == null ? 0.5 : v)) * 72 / 25.4; setCellAttrs(ed, (a) => { const o = Array.isArray(a.pad) ? a.pad : [1.4, 3.5, 1.4, 3.5]; return { pad: [h, o[1], h, o[3]] }; }); }} />
+                <span style={{ fontSize: '0.72rem', color: '#475569', marginLeft: '6px' }}>Zemin</span>
+                {[[null, 'Yok'], ['#e5e7eb', ''], ['#cbd5e1', ''], ['#fef3c7', ''], ['#dbeafe', ''], ['#dcfce7', ''], ['#fce7f3', '']].map(([c, t]) => (
+                  <button key={String(c)} title={c ? 'Zemin rengi ' + c : 'Zemin yok'} onMouseDown={keep} onClick={() => setCellAttrs(ed, { shade: c })}
+                    style={{ width: t ? 'auto' : '22px', height: '22px', padding: t ? '0 6px' : 0, fontSize: '0.7rem', borderRadius: '4px', cursor: 'pointer', border: (ci.shade || null) === c ? '2px solid #2563eb' : '1px solid #94a3b8', backgroundColor: c || '#fff' }}>{t}</button>
+                ))}
+              </div>
+            )}
+            {inTable && ci && (
+              <div style={{ ...rowStyle, borderTop: '1px dashed #cbd5e1', marginTop: '2px' }}>
+                <span style={rowTag} title="Hücre çizgileri">▤</span>
+                <label style={{ fontSize: '0.72rem', color: '#475569', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Uygula
+                  <select value={bWhole ? 'w' : 's'} onChange={(e) => setBWhole(e.target.value === 'w')} style={{ height: '28px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '0.78rem' }}>
+                    <option value="s">Seçili hücreler</option><option value="w">Tüm tablo</option>
+                  </select>
+                </label>
+                <NumField label="Kalınlık" title="Çizgi kalınlığı (pt). 0 yazıp bir kenar düğmesine basarsanız o kenarın çizgisi kalkar" width={44} unit="pt" step={0.25} value={bWeight} onEnterDone={refocus} onCommit={(v) => setBWeight(Math.max(0, v == null ? 0.75 : v))} />
+                {[['all', 'Tümü'], ['outer', 'Dış'], ['inner', 'İç'], ['h', 'Yatay'], ['v', 'Dikey'], ['top', 'Üst'], ['bottom', 'Alt'], ['left', 'Sol'], ['right', 'Sağ']].map(([m, t]) => (
+                  <button key={m} title={t + ' çizgileri ' + (bWeight > 0 ? bWeight + ' pt çiz' : 'kaldır')} onMouseDown={keep} onClick={() => applyBorders(ed, m, bWeight, bWhole)} style={tbBtn(false)}>{t}</button>
+                ))}
+                <button title="Seçili hücrelerin (ya da tüm tablonun) bütün çizgilerini kaldırır" onMouseDown={keep} onClick={() => applyBorders(ed, 'none', 0, bWhole)} style={tbBtn(false)}>Çizgisiz</button>
+                <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>İpucu: sütun/satır çizgisini fareyle tutup çekebilirsiniz</span>
               </div>
             )}
           </div>
