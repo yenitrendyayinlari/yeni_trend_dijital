@@ -36,7 +36,7 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
       try {
         const ex = await supabase.from('exam_categories').select('duration_min, wrong_ratio').eq('id', exam.id).maybeSingle();
         if (ex.error) throw new Error('Sınav bilgileri okunamadı (sinav_dagilimi.sql çalıştırıldı mı?): ' + ex.error.message);
-        const el = await supabase.from('exam_category_lessons').select('lesson_category_id, question_count, sort_order').eq('exam_category_id', exam.id);
+        const el = await supabase.from('exam_category_lessons').select('lesson_category_id, question_count, sort_order, section_name').eq('exam_category_id', exam.id);
         if (el.error) throw new Error('Dersler okunamadı (sinav_dagilimi.sql çalıştırıldı mı?): ' + el.error.message);
         const ds = await supabase.from('exam_distribution').select('level, ref_id, question_count, sort_order, excluded, parent_lesson_id').eq('exam_category_id', exam.id);
         if (ds.error) throw new Error('Dağılım okunamadı (sinav_dagilimi.sql çalıştırıldı mı?): ' + ds.error.message);
@@ -46,7 +46,7 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
         setWrongRatio(row.wrong_ratio == null ? '4' : String(row.wrong_ratio));
         const nameOf = (id) => (lessonCategories.find((l) => l.id === id) || {}).name || '';
         const ls = (el.data || []).slice().sort((a, b) => (a.sort_order - b.sort_order) || trSort(nameOf(a.lesson_category_id), nameOf(b.lesson_category_id)));
-        setLessons(ls.map((r) => ({ id: r.lesson_category_id, count: r.question_count ? String(r.question_count) : '' })));
+        setLessons(ls.map((r) => ({ id: r.lesson_category_id, count: r.question_count ? String(r.question_count) : '', section: r.section_name || '' })));
         const t = {}, o = {}, ts = {}, os = {}, toff = {}, ooff = {}, bw = {};
         (ds.data || []).forEach((r) => {
           if (r.level === 'topic' && r.parent_lesson_id) bw[r.ref_id] = r.parent_lesson_id;
@@ -150,7 +150,7 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
         if (del.error) throw new Error(del.error.message);
       }
       if (lessons.length) {
-        const rows = lessons.map((l, i) => ({ exam_category_id: exam.id, lesson_category_id: l.id, question_count: toInt(l.count), sort_order: i }));
+        const rows = lessons.map((l, i) => ({ exam_category_id: exam.id, lesson_category_id: l.id, question_count: toInt(l.count), sort_order: i, section_name: (l.section || '').trim() || null }));
         const ins = await supabase.from('exam_category_lessons').upsert(rows, { onConflict: 'exam_category_id,lesson_category_id' });
         if (ins.error) throw new Error(ins.error.message);
       }
@@ -237,6 +237,7 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       {arrow('l:' + l.id)}
                       <span style={{ fontWeight: 'bold', flex: 1 }}>{lessonName(l.id)} <span style={{ fontWeight: 'normal', color: '#94a3b8', fontSize: '0.74rem' }}>({activeTopics} konu{activeTopics !== ts.length ? `, ${ts.length - activeTopics} çıkarıldı` : ''})</span></span>
+                      <input type="text" value={l.section || ''} onChange={(ev) => setLessons((arr) => arr.map((x) => (x.id === l.id ? { ...x, section: ev.target.value } : x)))} placeholder="Bölüm (ör. Genel Yetenek)" title="Denemede soru numaraları bölüm bazında 1'den başlar. Aynı bölüm adını yazdığın dersler birleşir." style={{ width: '170px', padding: '4px 8px', borderRadius: '6px', border: '1.5px solid #cbd5e1', fontSize: '0.78rem' }} />
                       {poolBadge(pool.lesson[l.id], lcnt)}
                       {numInp(l.count, (v) => setLessons((arr) => arr.map((x) => (x.id === l.id ? { ...x, count: v } : x))), !!(c && c.err))}
                       <button type="button" onClick={() => move(i, -1)} disabled={i === 0} title="Yukarı" style={{ border: 'none', background: 'none', cursor: 'pointer', opacity: i === 0 ? 0.25 : 1 }}>▲</button>
