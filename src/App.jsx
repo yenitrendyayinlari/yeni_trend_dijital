@@ -4,6 +4,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
 import PoolQuestionEditor from './PoolQuestionEditor';
 import PoolPdfImport from './PoolPdfImport';
+import UsageAdmin from './UsageAdmin';
 import CategoryPicker from './CategoryPicker';
 import SecurePdfViewer, { prefetchPoolPdfs } from './SecurePdfViewer';
 import { supabase } from './supabase';
@@ -370,6 +371,9 @@ export default function App() {
   const [billingDraft, setBillingDraft] = useState({ fullName: '', tcKimlikNo: '', invoiceEmail: '', address: '' });
   const [savingBillingInfo, setSavingBillingInfo] = useState(false);
   const [showBillingAdmin, setShowBillingAdmin] = useState(false);
+  const [showUsageAdmin, setShowUsageAdmin] = useState(false);
+  const [promoInput, setPromoInput] = useState('');
+  const [promoMsg, setPromoMsg] = useState(null);
   const [billingRecords, setBillingRecords] = useState([]);
   const [billingRecordsLoading, setBillingRecordsLoading] = useState(false);
   const [billingSearch, setBillingSearch] = useState('');
@@ -4968,6 +4972,12 @@ export default function App() {
               )}
             </button>
             <button
+              onClick={() => setShowUsageAdmin(true)}
+              style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', cursor: 'pointer', color: '#0f172a', fontWeight: 'bold' }}
+            >
+              🎟️ Kullanım ve Kodlar
+            </button>
+            <button
               onClick={() => { setShowBillingAdmin(true); fetchAllBillingRecords(billingSearch); }}
               style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', cursor: 'pointer', color: '#0f172a', fontWeight: 'bold' }}
             >
@@ -5246,6 +5256,8 @@ export default function App() {
           </div>
         )}
 
+
+        {showUsageAdmin && <UsageAdmin onClose={() => setShowUsageAdmin(false)} />}
 
         {showBillingAdmin && (
           <div style={{ marginBottom: '20px', backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '20px' }}>
@@ -7603,6 +7615,29 @@ export default function App() {
 
           {accountTab === 'ozet' && (!acctLoading || rep) && (
             <div>
+              <div className="yt-session-card" style={{ marginBottom: '20px' }}>
+                <h3 className="yt-admin-section-title">Üyeliğim</h3>
+                <div style={{ fontSize: '0.9rem', color: 'var(--yt-ink)', marginBottom: '10px' }}>
+                  {rep?.access?.proUntil
+                    ? <>⭐ Pro üyesin · bitiş: <b>{new Date(rep.access.proUntil).toLocaleDateString('tr-TR')}</b> · sınırsız soru</>
+                    : rep?.access?.limitsEnabled === false ? 'Şu an sınırsız çözebilirsin.'
+                    : <>Ücretsiz üyelik · bu saat <b>{rep?.access?.windowUsed ?? 0}/{rep?.access?.windowLimit ?? 20}</b> · bugün <b>{rep?.access?.dailyUsed ?? 0}/{rep?.access?.dailyLimit ?? 120}</b></>}
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <input className="yt-input" style={{ flex: '1 1 160px', textTransform: 'uppercase' }} placeholder="Promosyon kodu" value={promoInput} onChange={(e) => setPromoInput(e.target.value)} />
+                  <button className="yt-btn yt-btn-primary" onClick={async () => {
+                    if (!promoInput.trim()) return;
+                    try {
+                      const { data: sd } = await supabase.auth.getSession();
+                      const r = await fetch('/api/pool-test', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sd?.session?.access_token}` }, body: JSON.stringify({ action: 'redeem', code: promoInput }) });
+                      const j = await r.json();
+                      setPromoMsg(j.ok ? { ok: true, text: `Kod uygulandı: ${j.days} gün Pro.` } : { ok: false, text: j.error || 'Kod uygulanamadı.' });
+                      if (j.ok) { setPromoInput(''); loadAccountData(); }
+                    } catch (e) { setPromoMsg({ ok: false, text: 'Bağlantı hatası, tekrar dene.' }); }
+                  }}>Kodu kullan</button>
+                </div>
+                {promoMsg && <div style={{ marginTop: '8px', fontSize: '0.85rem', color: promoMsg.ok ? 'var(--yt-correct)' : 'var(--yt-wrong)' }}>{promoMsg.text}</div>}
+              </div>
               {(!rep || rep.totalAnswers === 0) && finishedDen.length === 0 ? (
                 <div className="yt-session-card" style={{ textAlign: 'center', color: 'var(--yt-graphite)', padding: '30px 20px' }}>
                   Henüz çözdüğün bir soru yok. Ana sayfadan sınavını ve dersini seçip çözmeye başla; ilerlemen burada görünecek.
@@ -7704,7 +7739,7 @@ export default function App() {
               <div className="yt-session-card" style={{ marginBottom: '20px' }}>
                 <h3 className="yt-admin-section-title">Derslere göre</h3>
                 {!rep || rep.lessons.length === 0 ? (
-                  <div style={{ color: 'var(--yt-graphite-soft)', fontSize: '0.9rem', textAlign: 'center', padding: '20px 0' }}>Henüz konu testi çözmedin.</div>
+                  <div style={{ color: 'var(--yt-graphite-soft)', fontSize: '0.9rem', textAlign: 'center', padding: '20px 0' }}>Henüz soru bankasından soru çözmedin.</div>
                 ) : rep.lessons.map(l => (
                   <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '8px 0' }}>
                     <div style={{ width: '38%', minWidth: '110px', fontSize: '0.9rem', color: 'var(--yt-ink)' }}>{l.name}</div>
@@ -7753,500 +7788,9 @@ export default function App() {
     );
   }
 
-  if (inspectingExamId) {
-      const inspectExam = exams.find(e => e.id === inspectingExamId);
-      if (!inspectExam) return null;
-
-      const childExams = exams.filter(e => e.parentId === inspectingExamId).sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-      const ratingInfo = examRatingsMap[inspectExam.id] || { average: '0,0', count: '0' };
-      const ratingBreakdown = examRatingBreakdownMap[inspectExam.id] || { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-      const totalRatingCount = Object.values(ratingBreakdown).reduce((a, b) => a + b, 0);
-      const solvedCount = solvedCountMap[inspectExam.id] || 0;
-      const campaignCountdown = getCampaignCountdown(inspectExam);
-      const isPaid = inspectExam.price && inspectExam.price > 0;
-      const isPurchased = studentPurchases[inspectExam.id];
-      const resData = studentResultsMap[inspectExam.id];
-      const isCompleted = resData?.is_finished;
-      const inCart = cartItems.includes(inspectExam.id);
-      // ÖNEMLİ (bug fix): Bu sayfa şimdiye kadar SADECE "alt testleri olan
-      // paket" senaryosunu destekliyordu (childExams.length > 0). Kendi
-      // PDF'i/soru sayısı olan, hiç alt testi olmayan TEK BAŞINA bir sınav
-      // (childExams.length === 0 ama inspectExam'in kendi numPages/pdfFile'ı
-      // var) için ne satın alma butonu ne de "Teste Başla" seçeneği hiç
-      // gösterilmiyordu -- her zaman "henüz test eklenmedi" mesajı çıkıyordu,
-      // satın alınmış olsa bile. Bu bayrak, aşağıdaki üç noktada bu durumu
-      // ayırt edip doğru arayüzü göstermek için kullanılıyor.
-      const isStandalone = childExams.length === 0 && !!(inspectExam.pdfFile || (inspectExam.numPages && inspectExam.numPages > 0));
-      const relatedExams = exams
-        .filter(e => e.isPublished && !e.parentId && e.id !== inspectExam.id && e.categoryLesson === inspectExam.categoryLesson)
-        .slice(0, 3);
-
-      return (
-        <div className="yt-shell">
-          <TopBanner />
-          <header className="yt-header">
-            <div className="yt-header-inner">
-              <div className="yt-brand" style={{ cursor: 'pointer' }} onClick={() => setInspectingExamId(null)}>
-                <img src={sualinkLogo} alt="Sualink" className="yt-brand-logo" />
-              </div>
-              <div style={{ flex: 1 }}></div>
-              <button
-                onClick={() => {
-                  const shareUrl = `${window.location.origin}${window.location.pathname}?exam=${inspectExam.id}`;
-                  navigator.clipboard.writeText(shareUrl)
-                    .then(() => alert('Bağlantı kopyalandı: ' + shareUrl))
-                    .catch(() => prompt('Bağlantıyı kopyalayın:', shareUrl));
-                }}
-                className="yt-btn yt-btn-ghost"
-                title="Bu ürünün linkini kopyala"
-              >
-                🔗 Paylaş
-              </button>
-              {renderHeaderRight()}
-            </div>
-          </header>
-
-          <main style={{ maxWidth: '760px', margin: '40px auto', padding: '0 24px' }}>
-            <div className="yt-detail-panel">
-
-              <div style={{ marginBottom: '12px' }}>
-                <span className="yt-tag">{inspectExam.categoryExamType} · {inspectExam.categoryLesson}</span>
-              </div>
-
-              <h1 style={{ margin: '0 0 12px 0', fontSize: '1.6rem' }}>
-                {inspectExam.name || 'İsimsiz İçerik'}
-              </h1>
-
-              {(() => {
-                const totalQuestions = childExams.length > 0
-                  ? childExams.reduce((sum, t) => sum + (t.numPages || 0), 0)
-                  : (inspectExam.numPages || 0);
-                return (
-                  <div style={{ display: 'flex', gap: '6px', marginBottom: '12px' }}>
-                    <span className="yt-chip">{totalQuestions} SORU</span>
-                    {childExams.length > 0 && <span className="yt-chip">{childExams.length} TEST</span>}
-                  </div>
-                );
-              })()}
-
-              <div style={{ marginBottom: '10px', display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <div className="yt-rating" style={{ fontSize: '0.85rem' }}>
-                  <span className="stars">
-                    {'★'.repeat(Math.round(Number(ratingInfo.average.replace(',', '.')))).padEnd(5, '☆')}
-                  </span>
-                  {ratingInfo.average} <span className="count">({ratingInfo.count} değerlendirme)</span>
-                </div>
-                {solvedCount > 0 && (
-                  <span style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.78rem', color: 'var(--yt-graphite)' }}>
-                    · {solvedCount.toLocaleString('tr-TR')} kişi çözdü
-                  </span>
-                )}
-                {campaignCountdown && <span className="yt-countdown">⏳ Kampanya: {campaignCountdown}</span>}
-              </div>
-
-              {totalRatingCount > 0 && (
-                <details style={{ marginBottom: '16px' }}>
-                  <summary style={{ cursor: 'pointer', fontSize: '0.75rem', color: 'var(--yt-mustard-deep)', fontFamily: 'var(--yt-font-mono)', width: 'fit-content' }}>
-                    Puan dağılımını gör
-                  </summary>
-                  <div className="yt-rating-histogram" style={{ marginTop: '10px', maxWidth: '280px' }}>
-                    {[5, 4, 3, 2, 1].map(star => {
-                      const pct = totalRatingCount > 0 ? Math.round((ratingBreakdown[star] / totalRatingCount) * 100) : 0;
-                      return (
-                        <div key={star} className="yt-hist-row">
-                          <span>{star}★</span>
-                          <div className="yt-hist-track"><div className="yt-hist-fill" style={{ width: `${pct}%` }}></div></div>
-                          <span>{pct}%</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </details>
-              )}
-
-              {inspectExam.description && (
-                <p style={{ fontSize: '0.9rem', color: 'var(--yt-graphite)', lineHeight: 1.6, margin: '0 0 20px', paddingBottom: '20px', borderBottom: '1px solid var(--yt-line)' }}>
-                  {inspectExam.description}
-                </p>
-              )}
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
-                <div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--yt-graphite)', marginBottom: '4px', fontFamily: 'var(--yt-font-mono)' }}>SINAV FİYATI</div>
-                  <div className="yt-price" style={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
-                    {(isPaid || (inspectExam.originalPrice && inspectExam.originalPrice > 0)) ? (
-                      <>
-                        <span className="now" style={{ fontSize: '1.5rem' }}>
-                          ₺{(inspectExam.price || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </span>
-                        {inspectExam.originalPrice && inspectExam.originalPrice > inspectExam.price ? (
-                          <span className="old">
-                            ₺{inspectExam.originalPrice.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </span>
-                        ) : null}
-                      </>
-                    ) : (
-                      <span className="free" style={{ fontSize: '1.3rem' }}>Ücretsiz</span>
-                    )}
-                  </div>
-                </div>
-
-                {isPaid && !isPurchased && (childExams.length > 0 || isStandalone) && (
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button onClick={() => toggleCartItem(inspectExam.id)} className={`yt-add-cart-btn${inCart ? ' in-cart' : ''}`}>
-                      {inCart ? '✓ Sepette' : '+ Sepete Ekle'}
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (!user) {
-                          alert("Satın alabilmek için lütfen giriş yapın veya üye olun.");
-                          setAuthMode('login');
-                          setShowAuthModal(true);
-                          return;
-                        }
-                        handleIyzicoPayment(inspectExam);
-                      }}
-                      className="yt-btn yt-btn-buy"
-                    >
-                      Hemen Satın Al (₺{inspectExam.price}) →
-                    </button>
-                  </div>
-                )}
-
-                {childExams.length === 0 && !isStandalone && (
-                  <div style={{ fontSize: '0.8rem', color: 'var(--yt-graphite-soft)', fontStyle: 'italic' }}>
-                    Test eklendiğinde burada &quot;Teste Başla&quot; seçeneği görünecek.
-                  </div>
-                )}
-              </div>
-
-
-              {productReviews.length > 0 && (
-                <div style={{ marginBottom: '24px' }}>
-                  <h3 style={{ margin: '0 0 12px 0', fontSize: '0.95rem' }}>Öğrenci Yorumları ({productReviews.length})</h3>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    {productReviews.map((rev, idx) => {
-                      const namePart = (rev.student_email || 'ogrenci').split('@')[0];
-                      const maskedName = namePart.length > 2
-                        ? namePart.slice(0, 2) + '*'.repeat(Math.max(3, namePart.length - 2))
-                        : namePart + '***';
-                      return (
-                        <div key={idx} style={{ backgroundColor: 'var(--yt-paper-2)', border: '1px solid var(--yt-line)', borderRadius: '10px', padding: '12px 14px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                            <span style={{ fontWeight: '600', fontSize: '0.85rem', color: 'var(--yt-ink)', textTransform: 'capitalize' }}>{maskedName}</span>
-                            <span style={{ color: 'var(--yt-mustard-deep)', fontSize: '0.85rem' }}>{'★'.repeat(rev.rating)}{'☆'.repeat(5 - rev.rating)}</span>
-                          </div>
-                          <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--yt-graphite)', lineHeight: 1.5 }}>{rev.review_text}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {(() => {
-                if (!isPaid || isPurchased || childExams.length === 0) {
-                  // Tek testlik / eski tip ürünlerde eski davranış: tek önizleme paneli
-                  const previewSourceExam = childExams.length > 0 ? childExams[0] : inspectExam;
-                  return isPaid && !isPurchased && previewSourceExam.pdfFile ? (
-                    <div className="yt-preview-panel" style={{ marginBottom: '24px' }}>
-                      <span className="yt-preview-label">Ücretsiz Önizleme — 1. Soru</span>
-                      <SecurePdfViewer examId={previewSourceExam.id} type="exam-preview" pageNumber={1} />
-                    </div>
-                  ) : null;
-                }
-
-                // Çoklu test varsa, farklı testlerden örnek gösterecek şekilde
-                // 3 test seçiyoruz (baştan, ortadan, sondan) — kalite sürekliliğini
-                // göstermek için tek testten değil, çeşitli testlerden örnek.
-                const sampleCount = Math.min(3, childExams.length);
-                const sampleIndexes = sampleCount === 1
-                  ? [0]
-                  : Array.from({ length: sampleCount }, (_, i) => Math.round(i * (childExams.length - 1) / (sampleCount - 1)));
-                const uniqueIndexes = [...new Set(sampleIndexes)];
-                const sampleTests = uniqueIndexes.map(i => childExams[i]).filter(t => t.pdfFile);
-
-                if (sampleTests.length === 0) return null;
-
-                const activeIdx = Math.min(previewTestIndex, sampleTests.length - 1);
-                const activeTest = sampleTests[activeIdx];
-
-                return (
-                  <div className="yt-preview-panel" style={{ marginBottom: '24px' }}>
-                    <span className="yt-preview-label">Ücretsiz Önizleme — Farklı Testlerden Örnek Sorular</span>
-                    {sampleTests.length > 1 && (
-                      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
-                        {sampleTests.map((t, idx) => (
-                          <button
-                            key={t.id}
-                            onClick={() => setPreviewTestIndex(idx)}
-                            className={`yt-chip${idx === activeIdx ? ' active' : ''}`}
-                            style={{ fontSize: '0.7rem', padding: '5px 10px' }}
-                          >
-                            {t.name || `Test ${idx + 1}`}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <SecurePdfViewer examId={activeTest.id} type="exam-preview" pageNumber={1} />
-                  </div>
-                );
-              })()}
-
-
-              <div style={{ marginBottom: '24px' }}>
-                <h3 style={{ margin: '0 0 12px 0', fontSize: '0.95rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Testler</h3>
-
-                {inspectExam.sections && inspectExam.sections.length > 0 ? (
-                  <div className="yt-subtest-list">
-                    {inspectExam.sections.map((sec, index) => (
-                      <div key={index} className="yt-subtest-row">
-                        <strong style={{ color: 'var(--yt-ink)', flex: 1 }}>{sec.name}</strong>
-                        <span style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.78rem', color: 'var(--yt-graphite)' }}>
-                          Soru Aralığı: {sec.start} - {sec.end}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : childExams.length > 0 ? (
-                  <div className="yt-subtest-list">
-                    {childExams.map((child, index) => {
-                      const childRes = studentResultsMap[child.id];
-                      const childCompleted = childRes?.is_finished;
-                      const answeredCount = childRes?.answers ? Object.keys(childRes.answers).length : 0;
-                      const childInProgress = !childCompleted && answeredCount > 0;
-                      const totalQ = child.numPages || 0;
-                      const progressPct = totalQ > 0 ? Math.round((answeredCount / totalQ) * 100) : 0;
-
-                      // Bir alt test, üst paket satın alınmışsa YA DA kendisi ayrı
-                      // ayrı satın alınmışsa erişilebilir. Kendi fiyatı (price) 0
-                      // ise tek başına satılmıyor demektir -- sadece üst paket
-                      // yoluyla açılır.
-                      const childOwnPrice = child.price || 0;
-                      const childIndividuallyPurchased = !!studentPurchases[child.id];
-                      const childUnlocked = !isPaid || isPurchased || childIndividuallyPurchased;
-                      const childIndividuallySellable = childOwnPrice > 0;
-                      const childInCart = cartItems.includes(child.id);
-
-                      const ctaClass = childCompleted ? 'yt-btn-ghost' : (childInProgress ? 'yt-btn-primary' : (childUnlocked ? 'yt-btn-outline' : 'yt-btn-locked'));
-                      return (
-                        <div key={child.id} className="yt-subtest-row">
-                          <div className={`yt-subtest-bubble${childCompleted ? ' done' : (childInProgress ? ' in-progress' : '')}`}>
-                            {childCompleted ? '✓' : (childInProgress ? '…' : index + 1)}
-                          </div>
-                          <div style={{ flex: 1, minWidth: '160px' }}>
-                            <strong style={{ color: 'var(--yt-ink)' }}>{child.name || 'İsimsiz Test'}</strong>
-                            <div style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.74rem', color: 'var(--yt-graphite)', marginTop: '3px', display: 'flex', gap: '12px' }}>
-                              <span>{child.numPages || '?'} SORU</span>
-                              {childCompleted && <span style={{ color: 'var(--yt-correct)' }}>Net: {childRes.net}</span>}
-                              {childInProgress && <span style={{ color: 'var(--yt-mustard-deep)' }}>{answeredCount}/{totalQ} soru yapıldı</span>}
-                              {!childUnlocked && childIndividuallySellable && (
-                                <span style={{ color: 'var(--yt-mustard-deep)', fontWeight: 'bold' }}>₺{childOwnPrice}</span>
-                              )}
-                            </div>
-                            {childInProgress && (
-                              <div className="yt-subtest-progress-track">
-                                <div className="yt-subtest-progress-fill" style={{ width: `${progressPct}%` }} />
-                              </div>
-                            )}
-                          </div>
-
-                          {!childUnlocked && childIndividuallySellable ? (
-                            <div style={{ display: 'flex', gap: '6px' }}>
-                              <button
-                                onClick={() => toggleCartItem(child.id)}
-                                className={`yt-add-cart-btn${childInCart ? ' in-cart' : ''}`}
-                                style={{ fontSize: '0.76rem', padding: '6px 10px' }}
-                              >
-                                {childInCart ? '✓ Sepette' : '+ Sepete Ekle'}
-                              </button>
-                              <button
-                                onClick={() => {
-                                  if (!user) {
-                                    alert("Satın alabilmek için lütfen giriş yapın veya üye olun.");
-                                    setAuthMode('login');
-                                    setShowAuthModal(true);
-                                    return;
-                                  }
-                                  handleIyzicoPayment(child);
-                                }}
-                                className="yt-btn yt-btn-buy"
-                                style={{ fontSize: '0.76rem', padding: '6px 10px' }}
-                              >
-                                Satın Al →
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => {
-                                if (!user && !isFreeTrialExam(child)) {
-                                  alert("Sınava katılabilmek için lütfen giriş yapın veya üye olun.");
-                                  setAuthMode('login');
-                                  setShowAuthModal(true);
-                                  return;
-                                }
-                                if (childUnlocked) {
-                                  if (childCompleted) {
-                                    setActiveStudentExamId(child.id);
-                                    setInspectingExamId(null);
-                                    setStudentAnswers(childRes.answers || {});
-                                    setStudentCurrentPage(1);
-                                    setIsExamFinished(true);
-                                    setShowResults(true);
-                                    setViewingSolutionQ(false);
-                                    fetchAnswerKeyForReview(child.id);
-                                  } else {
-                                    startExam(child);
-                                  }
-                                } else {
-                                  // Bu test tek başına satılmıyor (fiyatı 0) -- tek
-                                  // seçenek üst paketin tamamını satın almak.
-                                  handleIyzicoPayment(inspectExam);
-                                }
-                              }}
-                              className={`yt-btn ${ctaClass}`}
-                            >
-                              {childCompleted ? 'Sonucu İncele' : (childInProgress ? 'Devam Et →' : (childUnlocked ? 'Teste Başla →' : '🔒 Kilitli'))}
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : isStandalone ? (
-                  // ÖNEMLİ (bug fix): Alt testi olmayan, kendi PDF'i/soru
-                  // sayısı olan TEK BAŞINA bir sınav -- mantığı yukarıdaki
-                  // alt test satırıyla birebir aynı (tamamlandı/devam
-                  // ediyor/kilitli), sadece `child` yerine `inspectExam`
-                  // üzerinden çalışıyor.
-                  (() => {
-                    const ownRes = studentResultsMap[inspectExam.id];
-                    const ownCompleted = ownRes?.is_finished;
-                    const ownAnsweredCount = ownRes?.answers ? Object.keys(ownRes.answers).length : 0;
-                    const ownInProgress = !ownCompleted && ownAnsweredCount > 0;
-                    const ownTotalQ = inspectExam.numPages || 0;
-                    const ownProgressPct = ownTotalQ > 0 ? Math.round((ownAnsweredCount / ownTotalQ) * 100) : 0;
-                    const ownUnlocked = !isPaid || isPurchased;
-                    const ctaClass = ownCompleted ? 'yt-btn-ghost' : (ownInProgress ? 'yt-btn-primary' : (ownUnlocked ? 'yt-btn-outline' : 'yt-btn-locked'));
-                    return (
-                      <div className="yt-subtest-list">
-                        <div className="yt-subtest-row">
-                          <div className={`yt-subtest-bubble${ownCompleted ? ' done' : (ownInProgress ? ' in-progress' : '')}`}>
-                            {ownCompleted ? '✓' : (ownInProgress ? '…' : 1)}
-                          </div>
-                          <div style={{ flex: 1, minWidth: '160px' }}>
-                            <strong style={{ color: 'var(--yt-ink)' }}>{inspectExam.name || 'İsimsiz Test'}</strong>
-                            <div style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.74rem', color: 'var(--yt-graphite)', marginTop: '3px', display: 'flex', gap: '12px' }}>
-                              <span>{inspectExam.numPages || '?'} SORU</span>
-                              {ownCompleted && <span style={{ color: 'var(--yt-correct)' }}>Net: {ownRes.net}</span>}
-                              {ownInProgress && <span style={{ color: 'var(--yt-mustard-deep)' }}>{ownAnsweredCount}/{ownTotalQ} soru yapıldı</span>}
-                            </div>
-                            {ownInProgress && (
-                              <div className="yt-subtest-progress-track">
-                                <div className="yt-subtest-progress-fill" style={{ width: `${ownProgressPct}%` }} />
-                              </div>
-                            )}
-                          </div>
-
-                          <button
-                            onClick={() => {
-                              if (!user && !isFreeTrialExam(inspectExam)) {
-                                alert("Sınava katılabilmek için lütfen giriş yapın veya üye olun.");
-                                setAuthMode('login');
-                                setShowAuthModal(true);
-                                return;
-                              }
-                              if (ownUnlocked) {
-                                if (ownCompleted) {
-                                  setActiveStudentExamId(inspectExam.id);
-                                  setInspectingExamId(null);
-                                  setStudentAnswers(ownRes.answers || {});
-                                  setStudentCurrentPage(1);
-                                  setIsExamFinished(true);
-                                  setShowResults(true);
-                                  setViewingSolutionQ(false);
-                                  fetchAnswerKeyForReview(inspectExam.id);
-                                } else {
-                                  setShowResults(false);
-                                  startExam(inspectExam);
-                                }
-                              } else {
-                                handleIyzicoPayment(inspectExam);
-                              }
-                            }}
-                            className={`yt-btn ${ctaClass}`}
-                          >
-                            {ownCompleted ? 'Sonucu İncele' : (ownInProgress ? 'Devam Et →' : (ownUnlocked ? 'Teste Başla →' : '🔒 Kilitli'))}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()
-                ) : (
-                  <div style={{ textAlign: 'center', padding: '20px', color: 'var(--yt-graphite-soft)', fontSize: '0.9rem' }}>
-                    Bu içerik için henüz test eklenmedi. Yakında yayında olacak.
-                  </div>
-                )}
-              </div>
-
-            </div>
-
-            {relatedExams.length > 0 && (
-              <div style={{ marginTop: '32px' }}>
-                <h3 style={{ margin: '0 0 14px 0', fontSize: '1rem', color: 'var(--yt-ink)', fontFamily: 'var(--yt-font-display)' }}>Bunlar da İlgini Çekebilir</h3>
-                <div className="yt-related-scroll">
-                  {relatedExams.map((re, idx) => {
-                    const reRating = examRatingsMap[re.id] || { average: '0,0', count: '0' };
-                    const reChildren = exams.filter(e => e.parentId === re.id);
-                    const reQuestions = reChildren.length > 0
-                      ? reChildren.reduce((sum, t) => sum + (t.numPages || 0), 0)
-                      : (re.numPages || 0);
-                    const reIsFree = !re.price || re.price <= 0;
-                    const reOnCampaign = re.originalPrice && re.originalPrice > re.price;
-                    const tileTone = ['ink', 'mustard', 'graphite'][idx % 3];
-                    return (
-                      <div key={re.id} className="yt-related-card-v2" onClick={() => setInspectingExamId(re.id)}>
-                        <div className={`yt-related-tile tone-${tileTone}`}>
-                          {(reIsFree && !(re.originalPrice > 0)) && <span className="yt-related-badge free">ÜCRETSİZ</span>}
-                          {reOnCampaign && <span className="yt-related-badge sale">İNDİRİMDE</span>}
-                          <div className="yt-related-rating">
-                            <span className="stars">{'★'.repeat(Math.round(Number(reRating.average.replace(',', '.')))).padEnd(5, '☆')}</span>
-                            <span>{reRating.average} ({reRating.count})</span>
-                          </div>
-                        </div>
-                        <div className="yt-related-body">
-                          <div className="yt-related-name">{re.name || 'İsimsiz İçerik'}</div>
-                          <div className="yt-related-meta">{reQuestions} soru{reChildren.length > 0 ? ` · ${reChildren.length} test` : ''}</div>
-                          <div className="yt-related-price">
-                            {(!reIsFree || (re.originalPrice && re.originalPrice > 0)) ? (
-                              <>
-                                {re.originalPrice && re.originalPrice > re.price ? <span className="old">₺{re.originalPrice}</span> : null}
-                                <span className="now">₺{re.price || 0}</span>
-                              </>
-                            ) : (
-                              <span className="free">Ücretsiz</span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </main>
-          <Footer />
-          {renderCartDrawer()}
-      {renderBillingGateModal()}
-          {renderNotifDrawer()}
-          {renderAuthModal()}
-        </div>
-      );
-    }
-
     if (!activeStudentExamId) {
       // ---- Yeni ana sayfa: Google tarzı seçim ekranı. Eski ana sayfa için adres sonuna ?eski=1 ekleyin. ----
-      if (!new URLSearchParams(window.location.search).get('eski')) {
+      if (true) {
         const sinavlar = [...examCategories].sort((x, y) => String(x.name).localeCompare(String(y.name), 'tr'));
         const sinav = sinavlar.find((c) => String(c.id) === String(hs.exam)) || null; // varsayılan sınav yok: ilk gelen boş görür
         const uniq = (arr) => arr.filter((n, i, r) => n && r.indexOf(n) === i).sort((x, y) => String(x).localeCompare(String(y), 'tr'));
@@ -8288,8 +7832,8 @@ export default function App() {
         const kazanimListe = learningOutcomes.filter((o) => konuIds.includes(o.topic_id) && !offSet.outcome.has(o.id));
         const kazanimlar = ordNames(kazanimListe, 'outcome');
         const kazanim = kazanimlar.includes(hs.outcome) ? hs.outcome : '';
-        const mod = sinav ? hs.mode : ''; // önce test türü (Deneme | Konu testi), sonra ders
-        const dSel = hs.dersD && dersler.includes(hs.dersD) ? hs.dersD : '__all__'; // deneme türü: '__all__' = genel deneme
+        const mod = sinav ? hs.mode : ''; // önce test türü (Deneme | Soru bankası), sonra ders
+        const dSel = hs.dersD === '__all__' || (hs.dersD && dersler.includes(hs.dersD)) ? hs.dersD : ''; // deneme türü: '' = seçilmedi, '__all__' = genel deneme
         const denemeDersler = dersler.filter((n) => sinav && eclRows.some((r) => String(r.exam_category_id) === String(sinav.id) && Number(r.question_count) > 0 && lessonCategories.some((l) => l.id === r.lesson_category_id && l.name === n)));
         return (
           <div className="yt-shell" style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
@@ -8348,6 +7892,7 @@ export default function App() {
                   <div className="sl-pill-div" />
                   {mod === 'deneme' ? (
                     <select value={dSel} onChange={(e) => setHsP({ dersD: e.target.value })} aria-label="Deneme türü">
+                      <option value="">Deneme seçin</option>
                       <option value="__all__">Genel deneme (tüm dersler)</option>
                       {denemeDersler.map((n) => <option key={n} value={n}>{n} denemesi</option>)}
                     </select>
@@ -8361,13 +7906,13 @@ export default function App() {
                 {sinav && (
                   <div className="sl-mode">
                     <button className={mod === 'deneme' ? 'on' : ''} onClick={() => setHsP({ mode: 'deneme', lesson: '', topic: '', outcome: '' })}>Deneme</button>
-                    <button className={mod === 'konu' ? 'on' : ''} onClick={() => setHsP({ mode: 'konu' })}>Konu testi</button>
+                    <button className={mod === 'konu' ? 'on' : ''} onClick={() => setHsP({ mode: 'konu' })}>Soru bankası</button>
                   </div>
                 )}
                 <div className="sl-home-row" style={{ marginTop: '14px' }}>
                   {ders && mod === 'konu' && (
                     <select className="sl-sel" value={konu} onChange={(e) => setHsP({ topic: e.target.value, outcome: '' })}>
-                      <option value="">Tüm konular</option>
+                      <option value="">Konu seçin</option>
                       {konular.map((n) => <option key={n} value={n}>{n}</option>)}
                     </select>
                   )}
@@ -8378,7 +7923,7 @@ export default function App() {
                     </select>
                   )}
                 </div>
-                {mod === 'konu' && ders && (
+                {mod === 'konu' && ders && konu && (
                   <div className="sl-go">
                     <button onClick={() => {
                       // Sınavdan çıkarılmış konu/kazanım varsa "tümü" seçiminde de yalnız izinli olanlardan soru gelsin
@@ -8390,7 +7935,7 @@ export default function App() {
                     }}>Başla</button>
                   </div>
                 )}
-                {mod === 'deneme' && sinav && (() => {
+                {mod === 'deneme' && sinav && dSel && (() => {
                   const dIds = dSel === '__all__' ? [] : lessonCategories.filter((l) => l.name === dSel).map((l) => l.id);
                   const dRows = eclRows.filter((r) => sinav && String(r.exam_category_id) === String(sinav.id) && (dSel === '__all__' || dIds.includes(r.lesson_category_id)));
                   const dSoru = dRows.reduce((t, r) => t + (Number(r.question_count) || 0), 0);
@@ -8408,7 +7953,7 @@ export default function App() {
                               const { data: sd } = await supabase.auth.getSession();
                               const r = await fetch('/api/make-deneme', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sd?.session?.access_token}` }, body: JSON.stringify({ examCategoryId: sinav.id, ...(dSel === '__all__' ? { genel: true } : { lessonIds: dIds }) }) });
                               const j = await r.json();
-                              if (!r.ok) { alert((j.error || 'Deneme hazırlanamadı.') + (j.detail ? '\n\n' + j.detail : '')); }
+                              if (j.limited) { alert(j.error || 'Günlük hakkın doldu.'); } else if (!r.ok) { alert((j.error || 'Deneme hazırlanamadı.') + (j.detail ? '\n\n' + j.detail : '')); }
                               else { const ex = formatExamData(j.exam); setExams((prev) => [ex, ...prev.filter((x) => x.id !== ex.id)]); startExam(ex); }
                             } catch (e) { alert('Deneme hazırlanamadı, tekrar deneyin.'); }
                             setDenemeBusy(false);
@@ -8442,411 +7987,6 @@ export default function App() {
           </div>
         );
       }
-      const publishedExams = exams.filter(e => {
-        if (!e.isPublished) return false;
-        if (e.parentId) return false;
-        if (selectedCategory !== 'Tümü' && e.categoryExamType !== selectedCategory) {
-          return false;
-        }
-        if (searchQuery && e.name && !e.name.toLowerCase().includes(searchQuery.toLowerCase())) {
-          return false;
-        }
-        return true;
-      }).sort((a, b) => {
-        if (sortOption === 'ucuz') return (a.price || 0) - (b.price || 0);
-        if (sortOption === 'pahali') return (b.price || 0) - (a.price || 0);
-        if (sortOption === 'cozulen') return (solvedCountMap[b.id] || 0) - (solvedCountMap[a.id] || 0);
-        if (sortOption === 'yeni') return 0; // liste zaten created_at'e göre yeniden eskiye geliyor
-        // varsayılan: populer (puan ortalamasına göre)
-        const avgA = Number((examRatingsMap[a.id]?.average || '0').replace(',', '.'));
-        const avgB = Number((examRatingsMap[b.id]?.average || '0').replace(',', '.'));
-        return avgB - avgA;
-      });
-
-      // Ana sayfa hero'sundaki "X Test · Y Soru" güven göstergesi -- gerçekten
-      // çözülebilir (yayında ve kendi PDF'i olan) her sınavı sayıyoruz; salt
-      // klasör görevi gören, kendi PDF'i olmayan üst paketler dahil edilmiyor
-      // ki sayı şişirilmiş görünmesin.
-      const solvableExams = exams.filter(e => e.isPublished && e.pdfFile);
-      const totalTestCount = solvableExams.length;
-      const totalSoruCount = solvableExams.reduce((sum, e) => sum + (e.numPages || 0), 0);
-
-      const uniqueExamTypes = Array.from(
-        new Set(
-          exams
-            .filter(e => e.isPublished && !e.parentId && e.categoryExamType)
-            .map(e => e.categoryExamType.trim())
-        )
-      );
-      
-      const allCategories = ['Tümü', ...uniqueExamTypes];
-
-      const cartExams = exams.filter(e => cartItems.includes(e.id));
-      const cartTotal = cartExams.reduce((sum, e) => sum + (e.price || 0), 0);
-
-      return (
-        <div className="yt-shell">
-          <TopBanner />
-
-          <style>{`
-            .yt-header-modern {
-              box-shadow: 0 1px 0 rgba(27, 33, 56, 0.08), 0 2px 8px rgba(27, 33, 56, 0.04);
-            }
-          `}</style>
-          <header className="yt-header yt-header-modern">
-            <div className="yt-header-inner">
-              <div className="yt-brand">
-                <img src={sualinkLogo} alt="Sualink" className="yt-brand-logo" />
-              </div>
-
-              <div style={{ flex: '1 1 300px', maxWidth: '450px', display: 'flex', minWidth: '200px', border: '1.5px solid var(--yt-line)', borderRadius: '8px', overflow: 'hidden', backgroundColor: 'var(--yt-paper-2)' }}>
-                <input
-                  type="text"
-                  placeholder="Ne çözmek istiyorsunuz?"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{ flex: 1, minWidth: 0, padding: '10px 14px', border: 'none', backgroundColor: 'transparent', outline: 'none', fontSize: '0.9rem', fontFamily: 'var(--yt-font-body)', color: 'var(--yt-ink)', boxSizing: 'border-box' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {}}
-                  aria-label="Ara"
-                  style={{ flexShrink: 0, width: '42px', border: 'none', backgroundColor: 'var(--yt-ink)', color: '#fff', cursor: 'pointer', fontSize: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                >
-                  🔍
-                </button>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0, marginLeft: 'auto' }}>
-                {renderHeaderRight()}
-              </div>
-            </div>
-          </header>
-
-          <div className="yt-hero">
-            <div className="yt-hero-blob one"></div>
-            <div className="yt-hero-blob two"></div>
-            <div className="yt-hero-inner">
-              <div className="yt-hero-text">
-                <h1 className="yt-hero-title">Sual buradan başlıyor!</h1>
-                {totalTestCount > 0 && (
-                  <p style={{ margin: '8px 0 20px', fontSize: '1.15rem', fontWeight: '700', color: 'var(--yt-ink)', lineHeight: 1.4 }}>
-                    {totalTestCount.toLocaleString('tr-TR')}+ test ve {totalSoruCount.toLocaleString('tr-TR')}+ soruluk içerikle hazırız.
-                  </p>
-                )}
-                <div className="yt-hero-actions">
-                  <button
-                    type="button"
-                    className="yt-hero-btn yt-hero-btn-primary"
-                    style={{ whiteSpace: 'normal', lineHeight: 1.3, textAlign: 'center' }}
-                    onClick={() => {
-                      // "KPSS Denemesi / Hemen Katıl!" -> ara sayfaya (sınav
-                      // özeti) uğramadan DOĞRUDAN sınav çözme ekranını açar.
-                      // id: 81, ihtiyaç belirleme/lansman sınavı için ayrılan
-                      // paket -- oynanan asıl içerik onun bir ALT testi
-                      // olabileceğinden (bkz. sınav özeti sayfasındaki
-                      // childExams mantığı), aynı çözümlemeyi burada da
-                      // yapıyoruz: alt testi varsa onu, yoksa (isStandalone)
-                      // sınavın kendisini başlatıyoruz. startExam zaten kendi
-                      // içinde giriş/erişim kontrolünü yapıyor, burada ekstra
-                      // bir şey yapmamıza gerek yok. Sınav bellekte henüz
-                      // yüklenmemişse (ör. çok erken tıklanmışsa) doğrudan
-                      // paylaşım linkine yönlendiririz.
-                      const targetExam = exams.find(e => String(e.id) === '81');
-                      if (targetExam) {
-                        const children = exams.filter(e => e.parentId === targetExam.id);
-                        const playableExam = children.length > 0 ? children[0] : targetExam;
-                        startExam(playableExam);
-                      } else {
-                        window.location.href = 'https://sualink.com/?exam=81';
-                      }
-                    }}
-                  >
-                    <span style={{ display: 'block' }}>KPSS Denemesi</span>
-                    <span style={{ display: 'block', fontWeight: 500, fontSize: '0.85em' }}>Hemen Katıl !</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="yt-hero-btn yt-hero-btn-outline"
-                    onClick={() => document.getElementById('yt-urun-listesi')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                  >
-                    Test Satın Al
-                  </button>
-                </div>
-              </div>
-              <div className="yt-hero-visual">
-                <div className="yt-hero-visual-circle">
-                  <svg viewBox="0 0 120 120" width="72%" height="72%" aria-hidden="true">
-                    <rect x="14" y="10" width="92" height="100" rx="8" fill="var(--yt-paper-2)" stroke="var(--yt-ink)" strokeWidth="2.5" />
-                    {[0, 1, 2, 3].map((row) => (
-                      <g key={row} transform={`translate(0, ${row * 22})`}>
-                        <rect x="26" y="30" width="34" height="5" rx="2.5" fill="var(--yt-line)" />
-                        {[0, 1, 2].map((col) => (
-                          <circle
-                            key={col}
-                            cx={72 + col * 12}
-                            cy="32.5"
-                            r="4.5"
-                            fill={row === 1 && col === 1 ? 'var(--yt-mustard)' : 'none'}
-                            stroke="var(--yt-ink)"
-                            strokeWidth="1.6"
-                          />
-                        ))}
-                      </g>
-                    ))}
-                  </svg>
-                </div>
-                <div className="yt-hero-sticker check" aria-hidden="true">✓</div>
-                <div className="yt-hero-sticker star" aria-hidden="true">★</div>
-                <div className="yt-hero-sticker pencil" aria-hidden="true">✎</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="wrap" style={{ maxWidth: '920px', margin: '0 auto', padding: '0 24px' }}>
-            <div id="yt-kategori-filtre" className="yt-chip-row" style={{ padding: '18px 0' }}>
-              {allCategories.map(cat => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`yt-chip${selectedCategory === cat ? ' active' : ''}`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <main id="yt-urun-listesi" style={{ maxWidth: '920px', margin: '0 auto', padding: '0 24px 60px' }}>
-            {publishedExams.length > 0 && (
-              <div className="yt-toolbar">
-                <span style={{ fontFamily: 'var(--yt-font-mono)', fontSize: '0.76rem', color: 'var(--yt-graphite)' }}>{publishedExams.length} içerik listeleniyor</span>
-                <select className="yt-select" value={sortOption} onChange={(e) => setSortOption(e.target.value)}>
-                  <option value="populer">En Popüler</option>
-                  <option value="yeni">En Yeni</option>
-                  <option value="cozulen">En Çok Çözülen</option>
-                  <option value="ucuz">Fiyat: Artan</option>
-                  <option value="pahali">Fiyat: Azalan</option>
-                </select>
-              </div>
-            )}
-            {publishedExams.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '60px 20px', backgroundColor: 'var(--yt-paper-2)', borderRadius: '12px', border: '1.5px dashed var(--yt-line)' }}>
-                <h3 style={{ margin: '0 0 6px 0', color: 'var(--yt-ink)', fontSize: '1.1rem' }}>Aktif İçerik Bulunmuyor</h3>
-                <p style={{ margin: 0, color: 'var(--yt-graphite)', fontSize: '0.9rem' }}>Seçilen kriterlere uygun aktif bir sınav veya paket bulunmamaktadır.</p>
-              </div>
-            ) : (
-              <>
-              <style>{`
-                .yt-card-grid {
-                  display: grid;
-                  grid-template-columns: 1fr 1fr;
-                  gap: 14px;
-                }
-                @media (max-width: 640px) {
-                  .yt-card-grid {
-                    grid-template-columns: 1fr;
-                  }
-                }
-                .yt-exam-card {
-                  background-color: #fff;
-                  border: 1px solid var(--yt-line);
-                  border-radius: 12px;
-                  padding: 18px;
-                  display: flex;
-                  flex-direction: column;
-                  gap: 11px;
-                  cursor: pointer;
-                  min-height: 258px;
-                }
-                .yt-exam-card h3 {
-                  font-size: 1.02rem;
-                  font-weight: 700;
-                  line-height: 1.3;
-                  min-height: 3.9em;
-                  display: -webkit-box;
-                  -webkit-line-clamp: 3;
-                  -webkit-box-orient: vertical;
-                  overflow: hidden;
-                }
-                .yt-exam-card .yt-rating {
-                  display: flex;
-                  align-items: center;
-                  gap: 6px;
-                }
-                .yt-exam-card .yt-rating .avg {
-                  font-weight: 700;
-                  font-size: 0.88rem;
-                  color: #B8860B;
-                }
-                .yt-exam-card .yt-rating .stars {
-                  font-size: 1rem;
-                  letter-spacing: 1px;
-                  color: #E0A526;
-                }
-                .yt-exam-card .yt-rating .stars.empty {
-                  color: var(--yt-line);
-                }
-                .yt-exam-card .yt-rating .count {
-                  color: var(--yt-graphite);
-                  font-size: 0.78rem;
-                }
-                .yt-exam-card .yt-meta-box {
-                  display: flex;
-                  gap: 8px;
-                  flex-wrap: wrap;
-                }
-                .yt-exam-card .yt-meta-box span {
-                  background-color: #F3F0E7;
-                  color: #5C594C;
-                  font-family: var(--yt-font-mono);
-                  font-size: 0.72rem;
-                  font-weight: 600;
-                  padding: 5px 10px;
-                  border-radius: 6px;
-                }
-                .yt-exam-card .yt-btn-explore {
-                  background-color: #2F5D8A;
-                  color: #fff;
-                  border: none;
-                  padding: 9px 14px;
-                  border-radius: 7px;
-                  font-size: 0.78rem;
-                  font-weight: 600;
-                  cursor: pointer;
-                }
-                .yt-exam-card .yt-btn-cart {
-                  background-color: #FFF4E0;
-                  color: #8A5A00;
-                  border: 1px solid #E8C87A;
-                  padding: 9px 10px;
-                  border-radius: 7px;
-                  font-size: 0.78rem;
-                  font-weight: 600;
-                  cursor: pointer;
-                }
-                .yt-exam-card .yt-btn-cart.in-cart {
-                  background-color: #E8F3EC;
-                  color: #1F6B44;
-                  border-color: #9FCFB2;
-                }
-              `}</style>
-              <div className="yt-card-grid">
-                {publishedExams.map(exam => {
-                  const resData = studentResultsMap[exam.id];
-                  const isCompleted = resData?.is_finished;
-                  const isDeneme = exam.examType === 'deneme';
-                  const ratingInfo = examRatingsMap[exam.id] || { average: '0,0', count: '0' };
-                  const isPaid = !!(exam.price && exam.price > 0);
-                  const childTests = exams.filter(e => e.parentId === exam.id);
-                  const totalQuestions = childTests.length > 0
-                    ? childTests.reduce((sum, t) => sum + (t.numPages || 0), 0)
-                    : (exam.numPages || 0);
-                  const completedChildCount = childTests.length > 0
-                    ? childTests.filter(t => studentResultsMap[t.id]?.is_finished).length
-                    : 0;
-                  const childProgressPct = childTests.length > 0 ? Math.round((completedChildCount / childTests.length) * 100) : 0;
-                  const allChildDone = childTests.length > 0 && completedChildCount === childTests.length;
-
-                  return (
-                    <div
-                      key={exam.id}
-                      onClick={() => setInspectingExamId(exam.id)}
-                      className="yt-exam-card"
-                    >
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        <span className="yt-tag">{exam.categoryExamType} · {exam.categoryLesson}</span>
-                        <span className={`yt-tag ${isDeneme ? 'deneme' : 'test'}`}>
-                          {isDeneme ? 'Deneme Sınavı' : 'Test'}
-                        </span>
-                        {user && (isCompleted || allChildDone) ? (
-                          <span className="yt-tag done">Çözüldü</span>
-                        ) : null}
-                      </div>
-
-                      <h3 style={{ margin: 0 }}>{exam.name || 'İsimsiz İçerik'}</h3>
-
-                      <div className="yt-rating">
-                        <span className="avg">{ratingInfo.average}</span>
-                        <span className={`stars${Number(ratingInfo.count) === 0 ? ' empty' : ''}`}>
-                          {'★'.repeat(Math.round(Number(ratingInfo.average.replace(',', '.')))).padEnd(5, '☆')}
-                        </span>
-                        <span className="count">({ratingInfo.count})</span>
-                      </div>
-
-                      <div className="yt-meta-box">
-                        <span>{totalQuestions} SORU</span>
-                        {childTests.length > 0 && <span>{childTests.length} TEST</span>}
-                        {getCampaignCountdown(exam) && <span className="yt-countdown">⏳ {getCampaignCountdown(exam)}</span>}
-                      </div>
-
-                      {user && childTests.length > 0 && completedChildCount > 0 && (
-                        <div style={{ marginTop: '2px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', fontFamily: 'var(--yt-font-mono)', color: 'var(--yt-graphite)', marginBottom: '4px' }}>
-                            <span>{completedChildCount}/{childTests.length} test tamamlandı</span>
-                            <span>%{childProgressPct}</span>
-                          </div>
-                          <div className="yt-subtest-progress-track" style={{ maxWidth: 'none' }}>
-                            <div
-                              className="yt-subtest-progress-fill"
-                              style={{ width: `${childProgressPct}%`, backgroundColor: allChildDone ? 'var(--yt-correct)' : 'var(--yt-mustard)' }}
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      <div style={{ flex: 1 }} />
-
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-                        <div className="yt-price">
-                          {(isPaid || (exam.originalPrice && exam.originalPrice > 0)) ? (
-                            <>
-                              {exam.originalPrice && exam.originalPrice > exam.price ? (
-                                <span className="old">₺{exam.originalPrice.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                              ) : null}
-                              <span className="now">₺{(exam.price || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                            </>
-                          ) : (
-                            <span className="free">Ücretsiz</span>
-                          )}
-                          {isCompleted && <span className="net"> · Net: {resData.net}</span>}
-                        </div>
-
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          {isPaid && !isCompleted && !studentPurchases[exam.id] && (
-                            <button
-                              onClick={(e) => { e.stopPropagation(); toggleCartItem(exam.id); }}
-                              className={`yt-btn-cart${cartItems.includes(exam.id) ? ' in-cart' : ''}`}
-                            >
-                              {cartItems.includes(exam.id) ? '✓ Sepette' : '+ Sepete Ekle'}
-                            </button>
-                          )}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setInspectingExamId(exam.id);
-                            }}
-                            className="yt-btn-explore"
-                          >
-                            {isCompleted ? 'Sonucu İncele →' : 'İçeriği İncele →'}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              </>
-            )}
-          </main>
-
-          <Footer />
-          {renderCartDrawer()}
-      {renderBillingGateModal()}
-          {renderNotifDrawer()}
-          {renderAuthModal()}
-        </div>
-      );
     }
 
     // Odak Modu aç/kapa: soru çözüm ekranında site header'ını (logo, menü,

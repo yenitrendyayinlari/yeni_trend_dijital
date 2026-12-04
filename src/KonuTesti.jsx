@@ -4,7 +4,7 @@ import PdfViewer from './PdfViewer';
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
-// Öğrenci konu testi: sorular tek tek, havuzdan sunucu seçer.
+// Öğrenci soru bankası: sorular tek tek, havuzdan sunucu seçer.
 export default function KonuTesti({ title, lessonIds, topicIds, outcomeIds, user, onNeedLogin, onClose }) {
   // Tur yok: öğrenci istediği kadar çözer, ilerleme çubuğu kazanımdaki ilerlemeyi gösterir; 'Sonucu gör' ile özeti açar.
   const [gate, setGate] = useState(false);   // misafir sınırı doldu: giriş iste
@@ -18,6 +18,9 @@ export default function KonuTesti({ title, lessonIds, topicIds, outcomeIds, user
   const [log, setLog] = useState([]);        // bu oturumda verilen cevaplar
   const [done, setDone] = useState(false);
   const [viewPos, setViewPos] = useState(null); // null = şu anki soru; sayı = geri dönüp baktığımız soru (log indeksi)
+  const [limit, setLimit] = useState(null); // ücretsiz kullanım sınırı doldu {reason, resetAt, ...}
+  const [code, setCode] = useState('');
+  const [codeMsg, setCodeMsg] = useState('');
   const [allSeen, setAllSeen] = useState(false); // havuzdaki tüm sorular bu oturumda görüldü
   const seenRef = useRef([]);
 
@@ -36,6 +39,7 @@ export default function KonuTesti({ title, lessonIds, topicIds, outcomeIds, user
     setBusy(true); setErr(''); setRes(null); setPicked(null); setShowSol(false); setViewPos(null); setQ(null); // eski soru gitsin, dönen simge görünsün
     try {
       const j = await call({ action: 'next', lessonIds, topicIds, outcomeIds, seen: seenRef.current });
+      if (j.limited) { setQ(null); setLimit(j); setBusy(false); return; }
       if (j.needLogin) { setQ(null); setGate(true); setBusy(false); return; }
       if (j.total != null) setStats(j);
       if (j.empty) { setQ(null); if (!j.total) setErr('Bu seçim için henüz soru eklenmedi.'); else { setAllSeen(true); setDone(true); } }
@@ -46,6 +50,17 @@ export default function KonuTesti({ title, lessonIds, topicIds, outcomeIds, user
   useEffect(() => { loadNext(); /* eslint-disable-next-line */ }, []);
   // Kapıdayken giriş yapılırsa kaldığı yerden devam et
   useEffect(() => { if (gate && user) { setGate(false); loadNext(); } /* eslint-disable-next-line */ }, [user]);
+
+  const redeem = async () => {
+    try {
+      const j = await call({ action: 'redeem', code });
+      if (j.ok) { setCodeMsg(''); setLimit(null); setCode(''); loadNext(); } else setCodeMsg(j.error || 'Kod uygulanamadı.');
+    } catch (e) { setCodeMsg(e.message); }
+  };
+  const fmtWait = (iso) => {
+    const m = Math.max(1, Math.ceil((new Date(iso).getTime() - Date.now()) / 60000));
+    return m >= 60 ? `${Math.floor(m / 60)} sa ${m % 60} dk` : `${m} dk`;
+  };
 
   const answer = async (choice) => {
     if (res || busy || !q || viewPos !== null) return null;
@@ -154,12 +169,28 @@ export default function KonuTesti({ title, lessonIds, topicIds, outcomeIds, user
               <button className="kt-btn alt" onClick={onClose}>Çık</button>
             </div>
           </div>
+        ) : limit ? (
+          <div className="kt-card" style={{ textAlign: 'center', padding: 30 }}>
+            <h3 style={{ marginTop: 0 }}>{limit.reason === 'daily' ? 'Bugünlük hakkın doldu' : 'Bu saatlik hakkın doldu'}</h3>
+            <p style={{ color: '#6b7180' }}>
+              {limit.reason === 'daily'
+                ? `Bugün ${limit.dailyUsed} soru çözdün. Hakkın yarın yenilenir.`
+                : `Bu saatte ${limit.windowUsed} soru çözdün. Yaklaşık ${fmtWait(limit.resetAt)} sonra devam edebilirsin.`}
+              {' '}Bu arada raporlarına bakabilir, yanlışlarını gözden geçirebilirsin.
+            </p>
+            <p style={{ color: '#6b7180', fontSize: '.9rem' }}>Promosyon kodun varsa hemen sınırsız devam edebilirsin:</p>
+            <div className="kt-row">
+              <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Promosyon kodu" style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1', textTransform: 'uppercase' }} />
+              <button className="kt-btn" onClick={redeem}>Kodu kullan</button>
+            </div>
+            {codeMsg && <p style={{ color: '#dc2626', fontSize: '.88rem' }}>{codeMsg}</p>}
+            <div className="kt-row" style={{ marginTop: 10 }}><button className="kt-btn alt" onClick={onClose}>Geri dön</button></div>
+          </div>
         ) : done ? (
           <div className="kt-card kt-sum">
             <div className="big">{okCount}/{log.length}</div>
             <p>{okCount} doğru · {wrongCount} yanlış · {blank} boş</p>
             {allSeen && <p style={{ color: '#6b7180', fontSize: '.9rem' }}>Bu seçimdeki tüm soruları bu oturumda gördün.</p>}
-            {stats && stats.total > 0 && <p style={{ color: '#6b7180', fontSize: '.9rem' }}>Havuzda bu seçim için {stats.total} soru var; {stats.unseen} tanesini henüz görmedin.</p>}
             <div className="kt-row">
               <button className="kt-btn" onClick={() => { setDone(false); setAllSeen(false); loadNext(); }}>Devam et</button>
               <button className="kt-btn alt" onClick={onClose}>Bitir</button>
@@ -176,7 +207,7 @@ export default function KonuTesti({ title, lessonIds, topicIds, outcomeIds, user
               <div className="kt-side">
                 <div className="kt-side-t">Bu seçimdeki ilerlemen</div>
                 <div className="kt-vbar"><i style={{ '--p': `${pct}%` }} /></div>
-                <div className="kt-side-n"><b>{solved}</b> / {total} soru</div>
+                <div className="kt-side-n"><b>{solved}</b> soru çözdün · %{pct}</div>
                 {log.length > 0 && (
                   <div className="kt-strip" title="Bu oturumdaki cevapların">
                     {log.slice(-60).map((x, i) => <span key={x.id + '_' + i} className={x.choice ? (x.ok ? 'ok' : 'bad') : ''} />)}
