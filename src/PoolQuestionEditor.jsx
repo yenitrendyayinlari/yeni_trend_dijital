@@ -4,6 +4,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Extension, Node } from '@tiptap/core';
 import { TextStyle, FontSize, FontFamily } from '@tiptap/extension-text-style';
+import { mathExtensions, askFraction, insertSqrt, insertAbs, MATH_CSS, SYMBOL_GROUPS } from './PqMathExt';
 import { tableExtensions, TABLE_CSS, TABLE_TEMPLATES, insertTemplate, setCellAttrs, applyBorders, cellInfo, flattenVerticalCells } from './PqTableExt';
 import { selectedRect } from '@tiptap/pm/tables';
 import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
@@ -321,56 +322,6 @@ const SelKeep = Extension.create({
   },
 });
 
-// ---- KESİR (satır içi): pay / payda, aradaki çizgiyle. num/den: [{t, s}] (s: 0 normal, 1 üst simge, -1 alt simge) ----
-const fracRunsToDom = (runs) => (runs && runs.length ? runs : [{ t: ' ', s: 0 }]).map((r) => (r.s === 1 ? ['sup', r.t] : r.s === -1 ? ['sub', r.t] : r.t));
-const fracMarkup = (runs) => (runs || []).map((r) => (r.s === 1 ? '^' + r.t + '^' : r.s === -1 ? '_' + r.t + '_' : r.t)).join('');
-const fracParse = (str) => {
-  const out = []; let sm = 0; let buf = '';
-  const flush = () => { if (buf) { out.push({ t: buf, s: sm }); buf = ''; } };
-  for (const ch of String(str || '')) {
-    if (ch === '^') { flush(); sm = sm === 1 ? 0 : 1; } else if (ch === '_') { flush(); sm = sm === -1 ? 0 : -1; } else buf += ch;
-  }
-  flush();
-  return out;
-};
-const askFraction = (cur) => {
-  const hint = '\n(Üs için ^2^ , indis için _2_ yazın. Örn: x^2^ + 1)';
-  const n = window.prompt('Pay (üst satır):' + hint, cur ? fracMarkup(cur.num) : '');
-  if (n === null) return null;
-  const d = window.prompt('Payda (alt satır):' + hint, cur ? fracMarkup(cur.den) : '');
-  if (d === null) return null;
-  return { num: fracParse(n), den: fracParse(d) };
-};
-const parseRuns = (el, key) => { try { return JSON.parse(el.getAttribute(key) || '[]'); } catch (e) { return []; } };
-const Fraction = Node.create({
-  name: 'fraction', group: 'inline', inline: true, atom: true, selectable: true, draggable: false,
-  addAttributes() {
-    return {
-      num: { default: [], parseHTML: (el) => parseRuns(el, 'data-num'), renderHTML: () => ({}) },
-      den: { default: [], parseHTML: (el) => parseRuns(el, 'data-den'), renderHTML: () => ({}) },
-    };
-  },
-  parseHTML() { return [{ tag: 'span.pq-frac' }]; },
-  renderHTML({ node }) {
-    return ['span', { class: 'pq-frac', contenteditable: 'false', 'data-num': JSON.stringify(node.attrs.num || []), 'data-den': JSON.stringify(node.attrs.den || []) },
-      ['span', { class: 'pq-fn' }, ...fracRunsToDom(node.attrs.num)],
-      ['span', { class: 'pq-fd' }, ...fracRunsToDom(node.attrs.den)]];
-  },
-  addProseMirrorPlugins() {
-    return [new Plugin({
-      key: new PluginKey('pqFractionEdit'),
-      props: {
-        handleDoubleClickOn(view, pos, node, nodePos) {
-          if (!node || node.type.name !== 'fraction') return false;
-          const r = askFraction(node.attrs);
-          if (r) view.dispatch(view.state.tr.setNodeMarkup(nodePos, undefined, r));
-          return true;
-        },
-      },
-    })];
-  },
-});
-
 const baseExtensions = () => [
   StarterKit.configure({ heading: false, blockquote: false, codeBlock: false, code: false, horizontalRule: false, link: false, trailingNode: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false, strike: false }),
   TextStyle, FontSize, FontFamily, LetterSpacing, ParaFormat, TabKey, PlainPaste, SelKeep, UnderlineStyle,
@@ -378,7 +329,7 @@ const baseExtensions = () => [
   Subscript, Superscript,
   TextAlign.configure({ types: ['paragraph'] }),
   ResizableImage,
-  Fraction,
+  ...mathExtensions(),
 ];
 
 // ---- Resim klasörü bağlama (File System Access API: yalnız Chrome/Edge) ----
@@ -1070,6 +1021,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
   const [hInput, setHInput] = useState(String(src.h || 9));
   const [hyph, setHyph] = useState(src.hyph !== false); // tireleme (kelime bölme)
   const [showTable, setShowTable] = useState(false);
+  const [showSym, setShowSym] = useState(false);
   const [bWeight, setBWeight] = useState(0.75); // hücre çizgisi kalınlığı (pt)
   const [bWhole, setBWhole] = useState(false); // çizgiler: seçili hücreler / tüm tablo
   const [showTabs, setShowTabs] = useState(false);
@@ -1927,10 +1879,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
   return (
     <div style={{ position: 'fixed', inset: 0, backgroundColor: '#fff', zIndex: 1100, overflowY: 'auto' }}>
       <style ref={cssRef}>{`
-        .pq-frac { display:inline-block; vertical-align:middle; text-align:center; margin:0 0.12em; line-height:1.25; font-size:0.95em; white-space:nowrap; }
-          .pq-frac .pq-fn { display:block; border-bottom:1px solid currentColor; padding:0 0.25em 0.1em; }
-          .pq-frac .pq-fd { display:block; padding:0.1em 0.25em 0; }
-          .pq-frac sup, .pq-frac sub { font-size:0.7em; line-height:0; }
+        ${MATH_CSS}
           .pq-page .ProseMirror { white-space: pre-wrap; word-wrap: break-word; outline: none; min-height: ${contentPxH - PAD_Y * 2}px; hyphens: ${hyph ? 'auto' : 'none'}; -webkit-hyphens: ${hyph ? 'auto' : 'none'}; tab-size: ${7 * MM_PX}px; }
         .pq-page .ProseMirror p { margin: 0 0 ${MM_PX}px; }
         .pq-page .ProseMirror .pq-sel-keep { background: #b4d5fe; }
@@ -2173,7 +2122,29 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
             {/* Satır 3: ekle */}
             <div style={rowStyle}>
               <span style={rowTag} title="Ekle">+</span>
-              <button title="İmlecin olduğu yere kesir ekle (eklenmiş kesire çift tıklayınca düzenlenir)" onMouseDown={keep} onClick={() => { const r = askFraction(null); if (r && (r.num.length || r.den.length)) ed.chain().focus().insertContent({ type: 'fraction', attrs: r }).run(); }} style={tbBtn(false)}>➗ Kesir</button>
+              <button title="İmlecin olduğu yere kesir ekle (eklenmiş kesire çift tıklayınca düzenlenir)" onMouseDown={keep} onClick={() => { const r = askFraction(null, false); if (r && (r.num.length || r.den.length)) ed.chain().focus().insertContent({ type: 'fraction', attrs: r }).run(); }} style={tbBtn(false)}>➗ Kesir</button>
+              <button title="Tam sayılı kesir (örn. 2 ¾). Çift tıklayınca düzenlenir" onMouseDown={keep} onClick={() => { const r = askFraction(null, true); if (r && (r.num.length || r.den.length)) ed.chain().focus().insertContent({ type: 'fraction', attrs: r }).run(); }} style={tbBtn(false)}>2¾ Tam sayılı</button>
+              <button title="Karekök: seçili yazıyı kökün içine alır; seçim yoksa boş kök açar, içine yazın (içine kesir, üs de konabilir)" onMouseDown={keep} onClick={() => insertSqrt(ed)} style={tbBtn(false)}>√ Karekök</button>
+              <button title="n. dereceden kök (örn. küp kök için 3 yazın)" onMouseDown={keep} onClick={() => { const n = window.prompt('Kök derecesi (örn. 3 = küp kök):', '3'); if (n && n.trim()) insertSqrt(ed, n.trim()); }} style={tbBtn(false)}>∛ n. kök</button>
+              <button title="Mutlak değer |…|: seçili yazıyı içine alır" onMouseDown={keep} onClick={() => insertAbs(ed)} style={tbBtn(false)}>|x| Mutlak</button>
+              <span style={{ position: 'relative', display: 'inline-block' }}>
+                <button title="Matematik sembolleri (≤ ≥ ≠ π ° ∈ ∪ ∩ ...)" onMouseDown={keep} onClick={() => setShowSym((v) => !v)} style={tbBtn(showSym)}>Σ Semboller</button>
+                {showSym && (
+                  <div onMouseDown={keep} style={{ position: 'absolute', top: '32px', left: 0, zIndex: 50, width: '320px', padding: '10px', backgroundColor: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', boxShadow: '0 6px 18px rgba(0,0,0,.15)' }}>
+                    {SYMBOL_GROUPS.map((g) => (
+                      <div key={g.label} style={{ marginBottom: '6px' }}>
+                        <div style={{ fontSize: '0.68rem', color: '#94a3b8', marginBottom: '2px' }}>{g.label}</div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px' }}>
+                          {g.items.map((c) => (
+                            <button key={c} onMouseDown={keep} onClick={() => ed.chain().focus().insertContent(c).run()} style={{ width: '28px', height: '28px', borderRadius: '5px', border: '1px solid #e2e8f0', backgroundColor: '#f8fafc', cursor: 'pointer', fontSize: '0.95rem' }}>{c}</button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    <button onMouseDown={keep} onClick={() => setShowSym(false)} style={{ marginTop: '2px', fontSize: '0.75rem', border: 'none', background: 'none', color: '#64748b', cursor: 'pointer' }}>Kapat</button>
+                  </div>
+                )}
+              </span>
               <button title="İmlecin olduğu yere resim ekle" onMouseDown={keep} onClick={() => fileRef.current && fileRef.current.click()} style={tbBtn(false)}>🖼 Resim ekle</button>
               <input ref={fileRef} type="file" accept="image/*,.pdf,.svg" style={{ display: 'none' }} onChange={handleImageFile} />
               {imgSelected && (
