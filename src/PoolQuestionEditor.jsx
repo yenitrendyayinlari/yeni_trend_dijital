@@ -1326,24 +1326,45 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
     });
     return { map, bad };
   };
+  // "1, 3, 59, 62-65" -> [1,3,59,62,63,64,65] (sıralı, tekrarsız). Boşsa null (aralık kullanılır)
+  const parsePick = (t, max) => {
+    const set = new Set(); const bad = [];
+    const txt = String(t || '').trim();
+    if (!txt) return { list: null, bad };
+    txt.split(/[,;\s]+/).filter(Boolean).forEach((part) => {
+      const m = part.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
+      if (!m) { bad.push(part); return; }
+      const a1 = parseInt(m[1], 10), b1 = m[2] ? parseInt(m[2], 10) : a1;
+      if (b1 < a1 || a1 < 1 || b1 > max) { bad.push(part); return; }
+      for (let k = a1; k <= b1; k++) set.add(k);
+    });
+    return { list: [...set].sort((x, y) => x - y), bad };
+  };
   const runBulk = async () => {
     const batch = batchName.trim();
     if (!batch) { alert('Önce sağdaki "Grup Adı" alanını doldurun.'); return; }
     if (!dersId) { alert('Önce sağdan Ders seçin (Konu/Kazanım isteğe bağlı).'); return; }
     if (extrasIncomplete()) { alert('Ek etiketlerden birinde Kazanım seçilmemiş. Seçin ya da ✕ ile kaldırın.'); return; }
     if (!qEditor || !sEditor) return;
+    const pk = parsePick(bulk.pick, bulk.items.length);
+    if (pk.bad.length) { alert('Numara seçiminde hata: ' + pk.bad.join(', ') + '\nBiçim: 1, 3, 59, 62-65 (1 ile ' + bulk.items.length + ' arasında)'); return; }
     const from = Math.max(1, bulk.from), to = Math.min(bulk.items.length, bulk.to);
-    if (!(to >= from)) { alert('Aralığı kontrol edin.'); return; }
+    let list = pk.list;
+    if (!list) { if (!(to >= from)) { alert('Aralığı kontrol edin.'); return; } list = []; for (let k = from; k <= to; k++) list.push(k); }
+    if (!list.length) { alert('Kaydedilecek soru seçilmedi.'); return; }
+    const again = list.filter((n) => bulk.savedMap && bulk.savedMap[n]);
+    if (again.length && !window.confirm(`Seçtiklerinizden ${again.length} soru bu pencerede zaten havuza kaydedilmiş (${again.slice(0, 12).join(', ')}${again.length > 12 ? '…' : ''}).\n\nYine de tekrar eklensin mi? (Tamam = tekrar ekle, İptal = vazgeç)`)) return;
     const grp = parseBulkGroups(bulk.groups);
     if (grp.bad.length) { alert('Bağlı soru gruplarında hata: ' + grp.bad.join(', ') + '\nBiçim: 650-651, 652-653, 654-656'); return; }
     bulkStop.current = false;
     setBulk((b) => ({ ...b, running: true, finished: false, done: 0, log: [] }));
     const avail = contentPxH - PAD_Y * 2;
     const log = []; let done = 0;
-    for (let n = from; n <= to; n++) {
+    for (let idx = 0; idx < list.length; idx++) {
+      const n = list[idx];
       if (bulkStop.current) break;
       const it = bulk.items[n - 1];
-      if (it.saved) { log.push({ n, ok: true }); done++; setBulk((b) => ({ ...b, done: n - from + 1, log: log.slice() })); continue; } // düzenleyip tek tek kaydedilmişti
+      if (it.saved) { log.push({ n, ok: true }); done++; setBulk((b) => ({ ...b, done: idx + 1, log: log.slice() })); continue; } // düzenleyip tek tek kaydedilmişti
       try {
         if (!it.answer) throw new Error(it.answerLine ? 'doğru cevap okunamadı (kalın harf yok ya da birden fazla)' : 'çözüm dosyasında cevap satırı bulunamadı');
         const imgMap = it.qJson ? null : await buildImgMap(it); // eksik/okunamayan resim -> bu soru kaydedilmez
@@ -1369,11 +1390,16 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
         if (error) throw new Error(error.message);
         done++;
         log.push({ n, ok: true });
+        setBulk((b) => ({ ...b, savedMap: { ...(b.savedMap || {}), [n]: true }, lastSaved: n }));
       } catch (err) { log.push({ n, ok: false, msg: err.message }); }
-      setBulk((b) => ({ ...b, done: n - from + 1, log: log.slice() }));
+      setBulk((b) => ({ ...b, done: idx + 1, log: log.slice() }));
     }
     qEditor.commands.clearContent(true); sEditor.commands.clearContent(true); setAnswer('');
-    setBulk((b) => ({ ...b, running: false, finished: true, log: log.slice() }));
+    setBulk((b) => {
+      const nb = { ...b, running: false, finished: true, log: log.slice() };
+      if (!pk.list && !bulkStop.current) { const span = Math.max(1, b.to - b.from + 1); nb.from = Math.min(b.items.length, b.to + 1); nb.to = Math.min(b.items.length, nb.from + span - 1); } // sıradaki aralığa otomatik geç
+      return nb;
+    });
     if (done && onSaved) onSaved();
   };
 
@@ -1974,7 +2000,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
                   {bulk.items.filter((it) => !bulk.onlyBad || it.qOver > 0 || it.sOver > 0 || !it.answer).map((it) => {
                     const lg = bulkLogMap.current.get(it.n);
                     return (
-                      <div key={it.n} style={{ display: 'flex', gap: '8px', alignItems: 'center', padding: '5px 8px', fontSize: '0.78rem', borderBottom: '1px solid #f1f5f9', backgroundColor: lg ? (lg.ok ? '#f0fdf4' : '#fef2f2') : 'transparent' }}>
+                      <div key={it.n} style={{ display: 'flex', gap: '8px', alignItems: 'center', padding: '5px 8px', fontSize: '0.78rem', borderBottom: '1px solid #f1f5f9', backgroundColor: lg ? (lg.ok ? '#f0fdf4' : '#fef2f2') : (bulk.savedMap && bulk.savedMap[it.n] ? '#f0fdf4' : 'transparent') }}>
                         <b style={{ width: '34px', color: '#2563eb' }}>{it.n}</b>
                         <span style={{ width: '24px', fontWeight: 'bold', color: it.answer ? '#16a34a' : '#dc2626' }}>{it.answer || '?'}</span>
                         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.label}</span>
@@ -1987,7 +2013,8 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
                         {it.saved && <span style={{ color: '#16a34a', fontWeight: 'bold' }}>✓ havuza kaydedildi</span>}
                         {it.fixed && !it.saved && !(it.qOver > 0 || it.sOver > 0) && <span style={{ color: '#16a34a' }}>✓ düzeltildi</span>}
                         {!it.saved && (it.qOver > 0 || it.sOver > 0 || !it.answer) && !bulk.running && !bulk.checking && <button style={{ ...tbBtn(false), height: '24px', padding: '0 8px' }} onClick={() => startEdit(it)}>✎ Düzenle</button>}
-                        {lg && <span style={{ color: lg.ok ? '#16a34a' : '#dc2626' }}>{lg.ok ? '✓ kaydedildi' : '✗ ' + lg.msg}</span>}
+                        {lg && !lg.ok && <span style={{ color: '#dc2626' }}>{'✗ ' + lg.msg}</span>}
+                        {bulk.savedMap && bulk.savedMap[it.n] && <span style={{ color: '#16a34a', fontWeight: 'bold' }}>✓ havuzda{bulk.lastSaved === it.n ? ' ← son kaydedilen' : ''}</span>}
                       </div>
                     );
                   })}
@@ -2008,7 +2035,18 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
                   <input type="text" value={bulk.groups || ''} disabled={bulk.running} onChange={(e) => setBulk((b) => ({ ...b, groups: e.target.value }))} placeholder="650-651, 652-653, 654-656, 657-659" style={{ flex: '1 1 280px', height: '30px' }} title="Ortak metne bağlı soruların liste numaraları. Virgülle ayırın. Boş = hepsi tek soru." />
                   {(() => { const g = parseBulkGroups(bulk.groups); const n = new Set(Object.values(g.map)).size; return g.bad.length ? <span style={{ color: '#dc2626' }}>Hatalı: {g.bad.join(', ')}</span> : (n ? <span style={{ color: '#16a34a' }}>{n} grup</span> : null); })()}
                 </div>
-                {bulk.running && <div style={{ marginTop: '8px', fontSize: '0.85rem' }}>⏳ {bulk.done} / {Math.min(bulk.items.length, bulk.to) - Math.max(1, bulk.from) + 1} işleniyor… (sekmeyi kapatmayın)</div>}
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', fontSize: '0.8rem', marginTop: '8px' }}>
+                  <span>Numara seçimi:</span>
+                  <input type="text" value={bulk.pick || ''} disabled={bulk.running} onChange={(e) => setBulk((b) => ({ ...b, pick: e.target.value }))} placeholder="1, 3, 59, 62-65  (doluysa Aralık yerine bunlar kaydedilir)" style={{ flex: '1 1 280px', height: '30px' }} title="Aynı kazanımdaki soruların numaralarını virgülle yazın; sağdan o kazanımı seçip kaydedin, sonra sıradaki kazanım grubuna geçin." />
+                  {(() => { const k = parsePick(bulk.pick, bulk.items.length); return k.bad.length ? <span style={{ color: '#dc2626' }}>Hatalı: {k.bad.join(', ')}</span> : (k.list ? <span style={{ color: '#16a34a' }}>{k.list.length} soru seçili</span> : null); })()}
+                </div>
+                {bulk.savedMap && Object.keys(bulk.savedMap).length > 0 && (
+                  <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#16a34a' }}>
+                    Havuza kaydedilen: <b>{Object.keys(bulk.savedMap).length}</b> / {bulk.items.length} · son kaydedilen: <b>{bulk.lastSaved}</b>
+                    {(() => { const miss = []; for (let k = 1; k <= bulk.items.length; k++) if (!bulk.savedMap[k]) miss.push(k); return miss.length && miss.length <= 30 ? <span style={{ color: '#64748b' }}> · kalan: {miss.join(', ')}</span> : null; })()}
+                  </div>
+                )}
+                {bulk.running && <div style={{ marginTop: '8px', fontSize: '0.85rem' }}>⏳ {bulk.done} / {(parsePick(bulk.pick, bulk.items.length).list || { length: Math.min(bulk.items.length, bulk.to) - Math.max(1, bulk.from) + 1 }).length} işleniyor… (sekmeyi kapatmayın)</div>}
                 {bulk.finished && <div style={{ marginTop: '8px', fontSize: '0.85rem', fontWeight: 'bold' }}>Bitti: {bulk.log.filter((l) => l.ok).length} kaydedildi, {bulk.log.filter((l) => !l.ok).length} atlandı.</div>}
                 <div style={{ marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
                   {bulk.running
@@ -2019,7 +2057,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
                       <button style={{ ...tbBtn(false), height: '34px' }} onClick={() => setBulk(null)}>Kapat</button>
                       <button style={{ ...tbBtn(false), height: '34px' }} onClick={() => setBulk((x) => ({ ...x, hidden: true }))} title="Pencereyi geçici gizler; liste ve kontrol sonuçları kaybolmaz. Sağdan Ders/Konu/Kazanım seçebilirsiniz.">Kazanım seçmek için gizle</button>
                       <button style={{ ...tbBtn(false), height: '34px' }} onClick={() => runPrecheck(bulk.items)}>Sığmayı yeniden kontrol et</button>
-                      <button style={{ ...tbBtn(true), height: '34px', backgroundColor: '#2563eb', color: '#fff' }} onClick={runBulk}>Seçili aralığı havuza kaydet</button>
+                      <button style={{ ...tbBtn(true), height: '34px', backgroundColor: '#2563eb', color: '#fff' }} onClick={runBulk}>{parsePick(bulk.pick, bulk.items.length).list ? 'Seçili soruları havuza kaydet' : 'Seçili aralığı havuza kaydet'}</button>
                     </>}
                 </div>
               </>
