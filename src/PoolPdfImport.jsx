@@ -89,11 +89,18 @@ export default function PoolPdfImport({
   const parseGroups = (t) => {
     const map = {}; const bad = [];
     String(t || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).forEach((part) => {
-      const m = part.match(/^(\d+)\s*[-–]\s*(\d+)$/);
-      if (!m) { bad.push(part); return; }
-      const a = parseInt(m[1], 10), b = parseInt(m[2], 10);
-      if (b <= a) { bad.push(part); return; }
-      for (let k = a; k <= b; k++) { if (map[k]) bad.push(k + ' iki grupta'); else map[k] = 'G' + a; }
+      if (!/^\d+(\s*[-–]\s*\d+)+$/.test(part)) { bad.push(part); return; }
+      const nums = part.split(/\s*[-–]\s*/).map((x) => parseInt(x, 10));
+      let members;
+      if (nums.length === 2) {
+        if (nums[1] <= nums[0]) { bad.push(part); return; }
+        members = []; for (let k = nums[0]; k <= nums[1]; k++) members.push(k);
+      } else {
+        if (new Set(nums).size !== nums.length) { bad.push(part); return; }
+        members = nums;
+      }
+      const code = 'G' + Math.min(...members);
+      members.forEach((k) => { if (map[k]) bad.push(k + ' iki grupta'); else map[k] = code; });
     });
     return { map, bad };
   };

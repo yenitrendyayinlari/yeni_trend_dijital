@@ -1318,11 +1318,19 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
   const parseBulkGroups = (t) => {
     const map = {}; const bad = [];
     String(t || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).forEach((part) => {
-      const m = part.match(/^(\d+)\s*[-–]\s*(\d+)$/);
-      if (!m) { bad.push(part); return; }
-      const a1 = parseInt(m[1], 10), b1 = parseInt(m[2], 10);
-      if (b1 <= a1) { bad.push(part); return; }
-      for (let k = a1; k <= b1; k++) { if (map[k]) bad.push(k + ' iki grupta'); else map[k] = 'G' + a1; }
+      // "650-651" = aralık (650..651); "24-25-26" ya da "24-27-30" = bu numaraların hepsi aynı grup
+      if (!/^\d+(\s*[-–]\s*\d+)+$/.test(part)) { bad.push(part); return; }
+      const nums = part.split(/\s*[-–]\s*/).map((x) => parseInt(x, 10));
+      let members;
+      if (nums.length === 2) {
+        if (nums[1] <= nums[0]) { bad.push(part); return; }
+        members = []; for (let k = nums[0]; k <= nums[1]; k++) members.push(k);
+      } else {
+        if (new Set(nums).size !== nums.length) { bad.push(part); return; }
+        members = nums;
+      }
+      const code = 'G' + Math.min(...members);
+      members.forEach((k) => { if (map[k]) bad.push(k + ' iki grupta'); else map[k] = code; });
     });
     return { map, bad };
   };
@@ -1355,7 +1363,7 @@ export default function PoolQuestionEditor({ lessonCategories, topics, learningO
     const again = list.filter((n) => bulk.savedMap && bulk.savedMap[n]);
     if (again.length && !window.confirm(`Seçtiklerinizden ${again.length} soru bu pencerede zaten havuza kaydedilmiş (${again.slice(0, 12).join(', ')}${again.length > 12 ? '…' : ''}).\n\nYine de tekrar eklensin mi? (Tamam = tekrar ekle, İptal = vazgeç)`)) return;
     const grp = parseBulkGroups(bulk.groups);
-    if (grp.bad.length) { alert('Bağlı soru gruplarında hata: ' + grp.bad.join(', ') + '\nBiçim: 650-651, 652-653, 654-656'); return; }
+    if (grp.bad.length) { alert('Bağlı soru gruplarında hata: ' + grp.bad.join(', ') + '\nBiçim: 650-651, 652-653, 654-655-656'); return; }
     bulkStop.current = false;
     setBulk((b) => ({ ...b, running: true, finished: false, done: 0, log: [] }));
     const avail = contentPxH - PAD_Y * 2;
