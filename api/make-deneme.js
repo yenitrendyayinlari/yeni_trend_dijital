@@ -119,22 +119,31 @@ export default async function handler(req, res) {
     const dist = await selectAll(() => supabaseAdmin.from('exam_distribution').select('level, ref_id, question_count, sort_order, excluded, parent_lesson_id').eq('exam_category_id', examCategoryId).order('ref_id'));
     const topicRowsAll = dist.filter((r) => r.level === 'topic' && !r.excluded && r.question_count > 0);
     const topicIdsAll = topicRowsAll.map((r) => r.ref_id);
-    if (!topicIdsAll.length) return res.status(400).json({ error: 'Bu sınav için konu dağılımı tanımlanmamış.' });
-    const { data: topicDefs, error: te } = await supabaseAdmin.from('topics').select('id, name, lesson_category_id').in('id', topicIdsAll);
+    // Tek tek eklenen kazanım kalemleri (sıra serbest: konu blokları ve kazanımlar iç içe dizilebilir)
+    let slotRowsAll = [];
+    { const sr = await supabaseAdmin.from('exam_outcome_slots').select('id, lesson_category_id, outcome_id, question_count, sort_order').eq('exam_category_id', examCategoryId); if (!sr.error) slotRowsAll = (sr.data || []).filter((r) => num(r.question_count) > 0); }
+    if (!topicIdsAll.length && !slotRowsAll.length) return res.status(400).json({ error: 'Bu sınav için konu dağılımı tanımlanmamış.' });
+    const slotOutDefs = slotRowsAll.length ? ((await supabaseAdmin.from('learning_outcomes').select('id, name, topic_id').in('id', [...new Set(slotRowsAll.map((r) => r.outcome_id))])).data || []) : [];
+    const topicNeed = [...new Set([...topicIdsAll, ...slotOutDefs.map((o) => o.topic_id)])];
+    const { data: topicDefs, error: te } = await supabaseAdmin.from('topics').select('id, name, lesson_category_id').in('id', topicNeed);
     if (te) throw te;
     const topicById = new Map((topicDefs || []).map((t) => [t.id, t]));
+    const slotOutById = new Map(slotOutDefs.map((o) => [o.id, o]));
     for (const g of groups) {
-      g.topicRows = topicRowsAll
+      const tItems = topicRowsAll
         .filter((r) => { const t = topicById.get(r.ref_id); if (!t) return false; return r.parent_lesson_id ? g.ids.includes(r.parent_lesson_id) : g.ids.includes(t.lesson_category_id); })
-        .sort((a, b) => ((a.sort_order || 0) - (b.sort_order || 0)) || trSort(topicById.get(a.ref_id).name, topicById.get(b.ref_id).name));
+        .map((r) => ({ kind: 'topic', ref_id: r.ref_id, question_count: r.question_count, sort_order: r.sort_order || 0 }));
+      const sItems = slotRowsAll.filter((r) => g.ids.includes(r.lesson_category_id) && slotOutById.has(r.outcome_id))
+        .map((r) => ({ kind: 'slot', slot_id: r.id, outcome_id: r.outcome_id, ref_id: slotOutById.get(r.outcome_id).topic_id, question_count: num(r.question_count), sort_order: r.sort_order || 0 }));
+      g.topicRows = [...tItems, ...sItems].sort((a, b) => (a.sort_order - b.sort_order) || (a.kind === b.kind ? 0 : a.kind === 'topic' ? -1 : 1) || ((a.slot_id || 0) - (b.slot_id || 0)) || (a.kind === 'topic' ? trSort(topicById.get(a.ref_id).name, topicById.get(b.ref_id).name) : 0));
       const sumT = g.topicRows.reduce((s, r) => s + r.question_count, 0);
-      if (!g.topicRows.length || sumT !== g.L) return res.status(400).json({ error: `${g.name}: sınav tanımında konuların toplamı (${sumT}) ders soru sayısına (${g.L}) eşit değil.` });
+      if (!g.topicRows.length || sumT !== g.L) return res.status(400).json({ error: `${g.name}: sınav tanımında konu/kazanımların toplamı (${sumT}) ders soru sayısına (${g.L}) eşit değil.` });
     }
     const orderedTopicRows = groups.flatMap((g) => g.topicRows.map((r) => ({ ...r, _ders: g.name })));
-    const myTopicIds = [...new Set(orderedTopicRows.map((r) => r.ref_id))];
+    const myTopicIds = [...new Set(orderedTopicRows.filter((r) => r.kind === 'topic').map((r) => r.ref_id))];
 
-    const { data: outDefs, error: oe } = await supabaseAdmin.from('learning_outcomes').select('id, name, topic_id').in('topic_id', myTopicIds);
-    if (oe) throw oe;
+    const outDefsT = myTopicIds.length ? ((await supabaseAdmin.from('learning_outcomes').select('id, name, topic_id').in('topic_id', myTopicIds)).data || []) : [];
+    const outDefs = [...new Map([...outDefsT, ...slotOutDefs].map((o) => [o.id, o])).values()];
     const topicOfOutcome = new Map((outDefs || []).map((o) => [o.id, o.topic_id]));
     const outName = new Map((outDefs || []).map((o) => [o.id, o.name]));
     const exOut = new Set(dist.filter((r) => r.level === 'outcome' && r.excluded).map((r) => r.ref_id));
@@ -146,7 +155,7 @@ export default async function handler(req, res) {
     const outIds = (outDefs || []).map((o) => o.id);
     const fetched = new Map();
     const add = (rows) => rows.forEach((r) => { if (r.pdf_file && A.includes(String(r.correct_answer || '').trim().toUpperCase())) fetched.set(r.id, r); });
-    add(await selectAll(() => supabaseAdmin.from('question_pool').select(COLS).in('topic_id', myTopicIds).order('id')));
+    if (myTopicIds.length) add(await selectAll(() => supabaseAdmin.from('question_pool').select(COLS).in('topic_id', myTopicIds).order('id')));
     if (outIds.length) {
       add(await selectAll(() => supabaseAdmin.from('question_pool').select(COLS).in('outcome_id', outIds).order('id')));
       add(await selectAll(() => supabaseAdmin.from('question_pool').select(COLS).neq('extra_outcome_ids', '[]').order('id')));
@@ -191,6 +200,12 @@ export default async function handler(req, res) {
     for (const tr of orderedTopicRows) {
       const T = tr.ref_id;
       const topicName = topicById.get(T).name;
+      if (tr.kind === 'slot') {
+        const ps = pickFrom([...fetched.values()].filter((q) => qOutcomes(q).includes(tr.outcome_id)), tr.question_count);
+        if (ps.length < tr.question_count) shortages.push({ topic: topicName, outcome: outName.get(tr.outcome_id), missing: tr.question_count - ps.length });
+        ps.forEach((q) => picked.push({ q, topicId: T, ders: tr._ders, oid: tr.outcome_id }));
+        continue;
+      }
       const eligible = [...fetched.values()].filter((q) => {
         const outs = qOutcomes(q).filter((o) => topicOfOutcome.get(o) === T);
         if (q.topic_id !== T && !outs.length) return false;
@@ -255,7 +270,7 @@ export default async function handler(req, res) {
     (lessons || []).forEach((l) => lessonById.set(l.id, l.name));
     picked.forEach((p, i) => {
       const page = i + 1;
-      const oid = p.q.outcome_id != null && topicOfOutcome.get(p.q.outcome_id) === p.topicId ? p.q.outcome_id : qOutcomes(p.q).find((o) => topicOfOutcome.get(o) === p.topicId);
+      const oid = p.oid != null ? p.oid : p.q.outcome_id != null && topicOfOutcome.get(p.q.outcome_id) === p.topicId ? p.q.outcome_id : qOutcomes(p.q).find((o) => topicOfOutcome.get(o) === p.topicId);
       topicMap[page] = { ders: p.ders || lessonName, konu: topicById.get(p.topicId).name, kazanim: oid != null ? (outName.get(oid) || '') : '' };
       answerKey[page] = String(p.q.correct_answer).trim().toUpperCase();
     });
