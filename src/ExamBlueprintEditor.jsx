@@ -3,6 +3,7 @@
 // kazanım kutusu boşsa "serbest" (denemede kalan sorular o konunun kazanımlarından rastgele gelir). Kurala uymayan satır
 // kırmızı gösterilir ve Kaydet engellenir. Ders / konu / kazanım sırası ▲▼ ile belirlenir (sınava özel). Kaydedilenler:
 //   exam_category_lessons (ders, soru sayısı, sıra), exam_distribution (konu / kazanım sayıları),
+//   exam_outcome_slots (derse tek tek eklenen kazanım kalemleri: konu blokları ve kazanımlar sırada iç içe olabilir),
 //   exam_categories (süre, yanlış katsayısı).
 import { useState, useEffect } from 'react';
 import { supabase } from './supabase';
@@ -26,6 +27,9 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
   const [open, setOpen] = useState({});
   const [pool, setPool] = useState({ lesson: {}, topic: {}, outcome: {} });
   const [poolReady, setPoolReady] = useState(false);
+  const [slots, setSlots] = useState([]); // [{uid, lid, oid, count, sort}] derse tek tek eklenen kazanımlar
+  const [slotsOk, setSlotsOk] = useState(true); // exam_outcome_slots tablosu var mı
+  const [oFilter, setOFilter] = useState({}); // ders id -> kazanım arama metni
   const [addSel, setAddSel] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
@@ -40,7 +44,9 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
         if (el.error) throw new Error('Dersler okunamadı (sinav_dagilimi.sql çalıştırıldı mı?): ' + el.error.message);
         const ds = await supabase.from('exam_distribution').select('level, ref_id, question_count, sort_order, excluded, parent_lesson_id').eq('exam_category_id', exam.id);
         if (ds.error) throw new Error('Dağılım okunamadı (sinav_dagilimi.sql çalıştırıldı mı?): ' + ds.error.message);
+        const sl = await supabase.from('exam_outcome_slots').select('id, lesson_category_id, outcome_id, question_count, sort_order').eq('exam_category_id', exam.id);
         if (dead) return;
+        if (sl.error) setSlotsOk(false); else setSlots((sl.data || []).map((r) => ({ uid: 'd' + r.id, lid: r.lesson_category_id, oid: r.outcome_id, count: r.question_count ? String(r.question_count) : '', sort: r.sort_order || 0 })));
         const row = ex.data || {};
         setDuration(row.duration_min ? String(row.duration_min) : '');
         setWrongRatio(row.wrong_ratio == null ? '4' : String(row.wrong_ratio));
@@ -97,13 +103,15 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
   const topicsOf = (lid) => topics.filter((t) => (borrow[t.id] ? borrow[t.id] === lid : t.lesson_category_id === lid));
   // ---- Doğrulama ----
   const lessonName = (id) => (lessonCategories.find((l) => l.id === id) || {}).name || `#${id}`;
-  const checks = { lesson: {}, topic: {} }; // id -> {err, note}
+  const checks = { lesson: {}, topic: {}, slot: {} }; // id -> {err, note}
   let errCount = 0;
   lessons.forEach((l) => {
     const ts = topicsOf(l.id).filter((t) => !tOff[t.id]);
     const cnt = toInt(l.count);
-    const sumT = ts.reduce((s, t) => s + toInt(tCount[t.id]), 0);
-    if (ts.length > 0 && sumT !== cnt) { checks.lesson[l.id] = { err: `Konuların toplamı ${sumT}, ders sayısı ${cnt} olmalı` }; errCount++; }
+    const sl = slots.filter((x) => x.lid === l.id);
+    const sumT = ts.reduce((s, t) => s + toInt(tCount[t.id]), 0) + sl.reduce((s, x) => s + toInt(x.count), 0);
+    sl.forEach((x) => { if (!toInt(x.count)) { checks.slot[x.uid] = { err: 'Soru sayısı yaz' }; errCount++; } });
+    if ((ts.length > 0 || sl.length > 0) && sumT !== cnt) { checks.lesson[l.id] = { err: `Konu ve kazanımların toplamı ${sumT}, ders sayısı ${cnt} olmalı` }; errCount++; }
     ts.forEach((t) => {
       const os = learningOutcomes.filter((o) => o.topic_id === t.id && !oOff[o.id]);
       const tc = toInt(tCount[t.id]);
@@ -121,6 +129,27 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
     if (j < 0 || j >= list.length) return;
     const c = list.slice(); [c[idx], c[j]] = [c[j], c[idx]];
     setSortMap((p) => { const n = { ...p }; c.forEach((x, k) => { n[x.id] = k; }); return n; });
+  };
+  // Bir dersin sıralı kalemleri: konular ve tek tek eklenen kazanımlar tek listede (sıra = sort değeri)
+  const itemsOf = (lid) => {
+    const its = [
+      ...topicsOf(lid).map((t) => ({ k: 't', t, key: tSort[t.id] != null ? tSort[t.id] : 1e6, nm: t.name })),
+      ...slots.filter((x) => x.lid === lid).map((x) => ({ k: 's', s: x, key: x.sort != null ? x.sort : 1e6, nm: '' })),
+    ];
+    return its.sort((a, b) => (a.key - b.key) || (a.k === b.k ? 0 : a.k === 't' ? -1 : 1) || trSort(a.nm, b.nm));
+  };
+  const moveItem = (items, idx, d) => {
+    const j = idx + d;
+    if (j < 0 || j >= items.length) return;
+    const c = items.slice(); [c[idx], c[j]] = [c[j], c[idx]];
+    setTSort((p) => { const n = { ...p }; c.forEach((x, k) => { if (x.k === 't') n[x.t.id] = k; }); return n; });
+    setSlots((arr) => arr.map((x) => { const k = c.findIndex((y) => y.k === 's' && y.s.uid === x.uid); return k >= 0 ? { ...x, sort: k } : x; }));
+  };
+  const addSlot = (lid, oid) => {
+    const its = itemsOf(lid);
+    const mx = its.reduce((m, x) => Math.max(m, x.key === 1e6 ? -1 : x.key), -1);
+    setSlots((arr) => [...arr, { uid: 'n' + Date.now() + Math.random().toString(36).slice(2, 6), lid, oid, count: '', sort: Math.max(mx + 1, its.length) }]);
+    setOpen((p) => ({ ...p, ['l:' + lid]: true }));
   };
   const move = (i, d) => setLessons((arr) => { const j = i + d; if (j < 0 || j >= arr.length) return arr; const c = arr.slice(); [c[i], c[j]] = [c[j], c[i]]; return c; });
   const addLesson = () => {
@@ -159,7 +188,9 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
       if (del2.error) throw new Error(del2.error.message);
       const dist = [];
       lessons.forEach((l) => {
-        sorted(topicsOf(l.id), tSort).forEach((t, ti) => {
+        itemsOf(l.id).forEach((it, ti) => {
+          if (it.k !== 't') return;
+          const t = it.t;
           const tx = !!tOff[t.id];
           dist.push({ exam_category_id: exam.id, level: 'topic', ref_id: t.id, question_count: tx ? 0 : toInt(tCount[t.id]), sort_order: ti, excluded: tx, parent_lesson_id: borrow[t.id] || null });
           sorted(learningOutcomes.filter((o) => o.topic_id === t.id), oSort).forEach((o, oi) => {
@@ -171,6 +202,13 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
       if (dist.length) {
         const ins2 = await supabase.from('exam_distribution').insert(dist);
         if (ins2.error) throw new Error(ins2.error.message);
+      }
+      if (slotsOk || slots.length) {
+        const dl = await supabase.from('exam_outcome_slots').delete().eq('exam_category_id', exam.id);
+        if (dl.error) throw new Error('Kazanım kalemleri yazılamadı (kazanim_kalemleri.sql çalıştırıldı mı?): ' + dl.error.message);
+        const srows = [];
+        lessons.forEach((l) => { itemsOf(l.id).forEach((it, k) => { if (it.k === 's') srows.push({ exam_category_id: exam.id, lesson_category_id: l.id, outcome_id: it.s.oid, question_count: toInt(it.s.count), sort_order: k }); }); });
+        if (srows.length) { const si = await supabase.from('exam_outcome_slots').insert(srows); if (si.error) throw new Error(si.error.message); }
       }
       setSaveMsg('Kaydedildi ✓');
       if (onSaved) onSaved();
@@ -229,6 +267,8 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
               {lessons.length === 0 && <p style={{ color: '#94a3b8', fontSize: '0.86rem' }}>Bu sınava henüz ders eklenmedi. Aşağıdan ekleyin.</p>}
               {lessons.map((l, i) => {
                 const ts = sorted(topicsOf(l.id), tSort);
+                const items = itemsOf(l.id);
+                const nSlots = items.filter((x) => x.k === 's').length;
                 const activeTopics = ts.filter((t) => !tOff[t.id]).length;
                 const c = checks.lesson[l.id];
                 const lcnt = toInt(l.count);
@@ -236,7 +276,7 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
                   <div key={l.id} style={{ borderBottom: '1px solid #e2e8f0', padding: '6px 0' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       {arrow('l:' + l.id)}
-                      <span style={{ fontWeight: 'bold', flex: 1 }}>{lessonName(l.id)} <span style={{ fontWeight: 'normal', color: '#94a3b8', fontSize: '0.74rem' }}>({activeTopics} konu{activeTopics !== ts.length ? `, ${ts.length - activeTopics} çıkarıldı` : ''})</span></span>
+                      <span style={{ fontWeight: 'bold', flex: 1 }}>{lessonName(l.id)} <span style={{ fontWeight: 'normal', color: '#94a3b8', fontSize: '0.74rem' }}>({activeTopics} konu{activeTopics !== ts.length ? `, ${ts.length - activeTopics} çıkarıldı` : ''}{nSlots ? `, ${nSlots} kazanım` : ''})</span></span>
                       <input type="text" value={l.section || ''} onChange={(ev) => setLessons((arr) => arr.map((x) => (x.id === l.id ? { ...x, section: ev.target.value } : x)))} placeholder="Bölüm (ör. Genel Yetenek)" title="Denemede soru numaraları bölüm bazında 1'den başlar. Aynı bölüm adını yazdığın dersler birleşir." style={{ width: '170px', padding: '4px 8px', borderRadius: '6px', border: '1.5px solid #cbd5e1', fontSize: '0.78rem' }} />
                       {poolBadge(pool.lesson[l.id], lcnt)}
                       {numInp(l.count, (v) => setLessons((arr) => arr.map((x) => (x.id === l.id ? { ...x, count: v } : x))), !!(c && c.err))}
@@ -247,8 +287,24 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
                     {statusText(c)}
                     {open['l:' + l.id] && (
                       <div style={{ paddingLeft: '26px', paddingTop: '4px' }}>
-                        {ts.length === 0 && <p style={{ color: '#cbd5e1', fontSize: '0.76rem', margin: '4px 0' }}>Bu derse bağlı konu yok.</p>}
-                        {ts.map((t, ti) => {
+                        {items.length === 0 && <p style={{ color: '#cbd5e1', fontSize: '0.76rem', margin: '4px 0' }}>Bu derse bağlı konu yok.</p>}
+                        {items.map((it, ti) => {
+                          if (it.k === 's') {
+                            const x = it.s; const o = learningOutcomes.find((q) => q.id === x.oid) || {}; const tp = topics.find((q) => q.id === o.topic_id) || {};
+                            const sc = checks.slot[x.uid];
+                            return (
+                              <div key={x.uid} style={{ borderTop: '1px solid #f1f5f9', padding: '4px 0', display: 'flex', alignItems: 'center', gap: '6px', background: '#f8fafc' }}>
+                                <span style={{ width: '20px', textAlign: 'center', color: '#7c3aed', fontSize: '0.8rem' }} title="Tek tek eklenen kazanım">◆</span>
+                                <span style={{ flex: 1, fontSize: '0.84rem' }}><span style={{ color: '#94a3b8', fontSize: '0.72rem' }}>{lessonName(tp.lesson_category_id)} › {tp.name} › </span>{o.name || ('#' + x.oid)}</span>
+                                {sc && <span style={{ color: '#dc2626', fontSize: '0.72rem', fontWeight: 'bold' }}>{sc.err}</span>}
+                                {poolBadge(pool.outcome[x.oid], toInt(x.count))}
+                                {numInp(x.count, (v) => setSlots((arr) => arr.map((y) => (y.uid === x.uid ? { ...y, count: v } : y))), !!sc, '1')}
+                                {upDown(() => moveItem(items, ti, -1), () => moveItem(items, ti, 1), ti === 0, ti === items.length - 1)}
+                                <button type="button" title="Bu kalemi sil" onClick={() => setSlots((arr) => arr.filter((y) => y.uid !== x.uid))} style={{ border: 'none', background: '#fee2e2', color: '#dc2626', borderRadius: '6px', cursor: 'pointer', padding: '3px 7px', fontSize: '0.75rem' }}>✕</button>
+                              </div>
+                            );
+                          }
+                          const t = it.t;
                           const os = sorted(learningOutcomes.filter((o) => o.topic_id === t.id), oSort);
                           const tc = checks.topic[t.id];
                           const tx = !!tOff[t.id];
@@ -260,7 +316,7 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
                                 <span style={{ flex: 1, fontSize: '0.88rem', textDecoration: tx ? 'line-through' : 'none' }}>{t.name} <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}>({os.length} kazanım)</span>{borrow[t.id] && <span style={{ color: '#2563eb', fontSize: '0.72rem', marginLeft: '6px' }}>{lessonName(t.lesson_category_id)}'dan</span>}{tx && <span style={{ color: '#b45309', fontSize: '0.72rem', marginLeft: '6px' }}>bu sınavda sorulmuyor</span>}</span>
                                 {!tx && poolBadge(pool.topic[t.id], tcnt)}
                                 {!tx && numInp(tCount[t.id] || '', (v) => setTCount((p) => ({ ...p, [t.id]: v })), !!(tc && tc.err))}
-                                {!tx && upDown(() => moveIn(ts, tSort, setTSort, ti, -1), () => moveIn(ts, tSort, setTSort, ti, 1), ti === 0, ti === ts.length - 1)}
+                                {!tx && upDown(() => moveItem(items, ti, -1), () => moveItem(items, ti, 1), ti === 0, ti === items.length - 1)}
                                 {borrow[t.id]
                                   ? <button type="button" title="Bu sınavdan kaldır" onClick={() => setBorrow((p) => { const n = { ...p }; delete n[t.id]; return n; })} style={{ border: 'none', background: '#fee2e2', color: '#dc2626', borderRadius: '6px', cursor: 'pointer', padding: '3px 7px', fontSize: '0.75rem' }}>✕</button>
                                   : offBtn(tx, () => setTOff((p) => ({ ...p, [t.id]: !p[t.id] })), 'konuyu')}
@@ -295,6 +351,23 @@ export default function ExamBlueprintEditor({ exam, lessonCategories, topics, le
                               return ops.length ? <optgroup key={x.id} label={x.name}>{ops.sort((a, b) => trSort(a.name, b.name)).map((t) => <option key={t.id} value={t.id}>{x.name} › {t.name}</option>)}</optgroup> : null;
                             })}
                           </select>
+                        </div>
+                        <div style={{ paddingTop: '6px', display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <input type="text" value={oFilter[l.id] || ''} onChange={(e) => setOFilter((p) => ({ ...p, [l.id]: e.target.value }))} placeholder="Kazanım ara (ör. paragraf)…" style={{ width: '190px', padding: '5px 8px', borderRadius: '6px', border: '1px dashed #7c3aed', fontSize: '0.8rem' }} />
+                          <select value="" onChange={(e) => { const oid = Number(e.target.value); if (oid) addSlot(l.id, oid); }} style={{ padding: '5px', borderRadius: '6px', border: '1px dashed #7c3aed', fontSize: '0.8rem', maxWidth: '100%' }}>
+                            <option value="">◆ Tek kazanım ekle (sıraya girer)…</option>
+                            {(() => {
+                              const f = (oFilter[l.id] || '').toLocaleLowerCase('tr').trim();
+                              const groupsOut = [];
+                              topics.slice().sort((a, b) => trSort(lessonName(a.lesson_category_id) + a.name, lessonName(b.lesson_category_id) + b.name)).forEach((tp) => {
+                                const lab = `${lessonName(tp.lesson_category_id)} › ${tp.name}`;
+                                const os2 = learningOutcomes.filter((o) => o.topic_id === tp.id && (!f || (lab + ' ' + o.name).toLocaleLowerCase('tr').includes(f)));
+                                if (os2.length) groupsOut.push(<optgroup key={tp.id} label={lab}>{os2.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</optgroup>);
+                              });
+                              return groupsOut.slice(0, 60);
+                            })()}
+                          </select>
+                          <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Aynı kazanım farklı sıralarda tekrar eklenebilir.</span>
                         </div>
                       </div>
                     )}
